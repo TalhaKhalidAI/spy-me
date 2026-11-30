@@ -59,6 +59,14 @@ const extractCallback = (...args) => {
 /**
  * Load SSL certificates with robust candidate fallbacks
  */
+
+// Add this after the imports
+const isValidIP = (ip) => {
+    if (!ip) return false;
+    const ipRegex = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
+    return ipRegex.test(ip);
+};
+
 const getSslOptions = () => {
     const defaultCandidates = [
         {
@@ -249,7 +257,7 @@ io.use(async (socket, next) => {
         // Load the real user from the database
         const user = await prisma.user.findUnique({
             where: { id: decoded.sub },
-            include: { 
+            include: {
                 permissions: true,
                 rooms: true,
                 grantedRooms: true
@@ -321,72 +329,188 @@ io.on('connection', (socket) => {
     });
 
     // ─── 2️⃣ createSendTransport ─────────────────────────────────
-    socket.on('createSendTransport', async (...args) => {
-        const callback = extractCallback(...args);
-        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-        try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+    // socket.on('createSendTransport', async (...args) => {
+    //     const callback = extractCallback(...args);
+    //     const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+    //     try {
+    //         if (!sfu.isReady()) {
+    //             throw new Error('SFU not ready');
+    //         }
 
-            const roomId = getAuthorizedRoomId(data, socket);
-            const result = await sfu.createSendTransport(socketId, roomId, {
-                appData: {
-                    clientName: socket.user.username,
-                    role: socket.user.role
-                }
-            });
+    //         const roomId = getAuthorizedRoomId(data, socket);
+    //         const result = await sfu.createSendTransport(socketId, roomId, {
+    //             appData: {
+    //                 clientName: socket.user.username,
+    //                 role: socket.user.role
+    //             }
+    //         });
 
-            if (callback) {
-                callback({
-                    id: result.id,
-                    iceParameters: result.iceParameters,
-                    iceCandidates: result.iceCandidates,
-                    dtlsParameters: result.dtlsParameters,
-                    sctpParameters: result.sctpParameters,
-                });
-            }
+    //         if (callback) {
+    //             callback({
+    //                 id: result.id,
+    //                 iceParameters: result.iceParameters,
+    //                 iceCandidates: result.iceCandidates,
+    //                 dtlsParameters: result.dtlsParameters,
+    //                 sctpParameters: result.sctpParameters,
+    //             });
+    //         }
 
-            console.log(`🚀 Send transport created: ${result.id} for ${socketId} in room ${roomId}`);
-        } catch (error) {
-            console.error(`❌ createSendTransport error:`, error.message);
-            if (callback) callback({ error: error.message });
+    //         console.log(`🚀 Send transport created: ${result.id} for ${socketId} in room ${roomId}`);
+    //     } catch (error) {
+    //         console.error(`❌ createSendTransport error:`, error.message);
+    //         if (callback) callback({ error: error.message });
+    //     }
+    // });
+// ─── 2️⃣ createSendTransport ─────────────────────────────────
+socket.on('createSendTransport', async (...args) => {
+    const callback = extractCallback(...args);
+    const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+    try {
+        if (!sfu.isReady()) {
+            throw new Error('SFU not ready');
         }
-    });
 
+        const roomId = getAuthorizedRoomId(data, socket);
+
+        // ✅ PRIORITY: Client provided IP > env.ANNOUNCED_IP > 127.0.0.1
+        let announcedIp;
+        
+        // 1. Check if client provided an IP
+        if (data.announcedIp) {
+            // Client provided an IP - validate it
+            if (isValidIP(data.announcedIp)) {
+                announcedIp = data.announcedIp;
+                console.log(`📍 Client provided valid IP: ${announcedIp}`);
+            } else {
+                console.warn(`⚠️ Client provided invalid IP: "${data.announcedIp}", falling back to env.ANNOUNCED_IP`);
+                announcedIp = env.ANNOUNCED_IP || '127.0.0.1';
+            }
+        } else {
+            // 2. No client IP, use env
+            announcedIp = env.ANNOUNCED_IP || '127.0.0.1';
+            console.log(`📍 Using env.ANNOUNCED_IP: ${announcedIp}`);
+        }
+
+        const listenIp = data.listenIp || env.LISTEN_IP || '0.0.0.0';
+
+        const result = await sfu.createSendTransport(socketId, roomId, {
+            listenIp: listenIp,
+            announcedIp: announcedIp,
+            appData: {
+                clientName: socket.user.username,
+                role: socket.user.role
+            }
+        });
+
+        if (callback) {
+            callback({
+                id: result.id,
+                iceParameters: result.iceParameters,
+                iceCandidates: result.iceCandidates,
+                dtlsParameters: result.dtlsParameters,
+                sctpParameters: result.sctpParameters,
+                announcedIp: announcedIp  // ← Tell client what was used
+            });
+        }
+
+        console.log(`🚀 Send Transport: ${result.id} | socket: ${socketId} | room: ${roomId} | announcedIp: ${announcedIp}`);
+    } catch (error) {
+        console.error(`❌ createSendTransport error:`, error.message);
+        if (callback) callback({ error: error.message });
+    }
+});
     // ─── 3️⃣ createRecvTransport ─────────────────────────────────
-    socket.on('createRecvTransport', async (...args) => {
-        const callback = extractCallback(...args);
-        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-        try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+    // socket.on('createRecvTransport', async (...args) => {
+    //     const callback = extractCallback(...args);
+    //     const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+    //     try {
+    //         if (!sfu.isReady()) {
+    //             throw new Error('SFU not ready');
+    //         }
 
-            const roomId = getAuthorizedRoomId(data, socket);
-            const result = await sfu.createRecvTransport(socketId, roomId, {
-                appData: {
-                    clientName: socket.user.username,
-                    role: socket.user.role
-                }
-            });
+    //         const roomId = getAuthorizedRoomId(data, socket);
+    //         const result = await sfu.createRecvTransport(socketId, roomId, {
+    //             appData: {
+    //                 clientName: socket.user.username,
+    //                 role: socket.user.role
+    //             }
+    //         });
 
-            if (callback) {
-                callback({
-                    id: result.id,
-                    iceParameters: result.iceParameters,
-                    iceCandidates: result.iceCandidates,
-                    dtlsParameters: result.dtlsParameters,
-                    sctpParameters: result.sctpParameters,
-                });
-            }
+    //         if (callback) {
+    //             callback({
+    //                 id: result.id,
+    //                 iceParameters: result.iceParameters,
+    //                 iceCandidates: result.iceCandidates,
+    //                 dtlsParameters: result.dtlsParameters,
+    //                 sctpParameters: result.sctpParameters,
+    //             });
+    //         }
 
-            console.log(`📥 Receive transport created: ${result.id} for ${socketId} in room ${roomId}`);
-        } catch (error) {
-            console.error(`❌ createRecvTransport error:`, error.message);
-            if (callback) callback({ error: error.message });
+    //         console.log(`📥 Receive transport created: ${result.id} for ${socketId} in room ${roomId}`);
+    //     } catch (error) {
+    //         console.error(`❌ createRecvTransport error:`, error.message);
+    //         if (callback) callback({ error: error.message });
+    //     }
+    // });
+
+// ─── 3️⃣ createRecvTransport ─────────────────────────────────
+socket.on('createRecvTransport', async (...args) => {
+    const callback = extractCallback(...args);
+    const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+    try {
+        if (!sfu.isReady()) {
+            throw new Error('SFU not ready');
         }
-    });
+
+        const roomId = getAuthorizedRoomId(data, socket);
+
+        // ✅ PRIORITY: Client provided IP > env.ANNOUNCED_IP > 127.0.0.1
+        let announcedIp;
+        
+        // 1. Check if client provided an IP
+        if (data.announcedIp) {
+            // Client provided an IP - validate it
+            if (isValidIP(data.announcedIp)) {
+                announcedIp = data.announcedIp;
+                console.log(`📍 Client provided valid IP: ${announcedIp}`);
+            } else {
+                console.warn(`⚠️ Client provided invalid IP: "${data.announcedIp}", falling back to env.ANNOUNCED_IP`);
+                announcedIp = env.ANNOUNCED_IP || '127.0.0.1';
+            }
+        } else {
+            // 2. No client IP, use env
+            announcedIp = env.ANNOUNCED_IP || '127.0.0.1';
+            console.log(`📍 Using env.ANNOUNCED_IP: ${announcedIp}`);
+        }
+
+        const listenIp = data.listenIp || env.LISTEN_IP || '0.0.0.0';
+
+        const result = await sfu.createRecvTransport(socketId, roomId, {
+            listenIp: listenIp,
+            announcedIp: announcedIp,
+            appData: {
+                clientName: socket.user.username,
+                role: socket.user.role
+            }
+        });
+
+        if (callback) {
+            callback({
+                id: result.id,
+                iceParameters: result.iceParameters,
+                iceCandidates: result.iceCandidates,
+                dtlsParameters: result.dtlsParameters,
+                sctpParameters: result.sctpParameters,
+                announcedIp: announcedIp  // ← Tell client what was used
+            });
+        }
+
+        console.log(`📥 Recv Transport: ${result.id} | socket: ${socketId} | room: ${roomId} | announcedIp: ${announcedIp}`);
+    } catch (error) {
+        console.error(`❌ createRecvTransport error:`, error.message);
+        if (callback) callback({ error: error.message });
+    }
+});
 
     // ─── 4️⃣ connectTransport ─────────────────────────────────
     socket.on('connectTransport', async (...args) => {
@@ -479,64 +603,137 @@ io.on('connection', (socket) => {
     });
 
     // ─── 6️⃣ consume ─────────────────────────────────────────────
-    socket.on('consume', async (...args) => {
-        const callback = extractCallback(...args);
-        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-        try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+    // socket.on('consume', async (...args) => {
+    //     const callback = extractCallback(...args);
+    //     const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+    //     try {
+    //         if (!sfu.isReady()) {
+    //             throw new Error('SFU not ready');
+    //         }
 
-            const {
-                transportId,
-                producerId,
-                rtpCapabilities,
-                roomId = getAuthorizedRoomId(data, socket)
-            } = data;
+    //         const {
+    //             transportId,
+    //             producerId,
+    //             rtpCapabilities,
+    //             roomId = getAuthorizedRoomId(data, socket)
+    //         } = data;
 
-            if (!transportId) {
-                throw new Error('transportId is required');
-            }
-            if (!producerId) {
-                throw new Error('producerId is required');
-            }
-            if (!rtpCapabilities) {
-                throw new Error('rtpCapabilities is required');
-            }
+    //         if (!transportId) {
+    //             throw new Error('transportId is required');
+    //         }
+    //         if (!producerId) {
+    //             throw new Error('producerId is required');
+    //         }
+    //         if (!rtpCapabilities) {
+    //             throw new Error('rtpCapabilities is required');
+    //         }
 
-            const consumer = await sfu.createConsumer({
-                transportId,
-                socketId,
-                roomId,
-                producerId,
-                rtpCapabilities,
-                options: {
-                    paused: false,
-                    appData: {
-                        clientName: socket.user.username,
-                        role: socket.user.role
-                    }
-                },
-            });
-            if (consumer.kind === 'video') {
-                await consumer.requestKeyFrame();
-            }
+    //         const consumer = await sfu.createConsumer({
+    //             transportId,
+    //             socketId,
+    //             roomId,
+    //             producerId,
+    //             rtpCapabilities,
+    //             options: {
+    //                 paused: false,
+    //                 appData: {
+    //                     clientName: socket.user.username,
+    //                     role: socket.user.role
+    //                 }
+    //             },
+    //         });
+    //         if (consumer.kind === 'video') {
+    //             await consumer.requestKeyFrame();
+    //         }
+    //         if (callback) {
+    //             callback({
+    //                 consumerId: consumer.id,
+    //                 rtpParameters: consumer.rtpParameters,
+    //                 kind: consumer.kind,
+    //                 producerId: consumer.producerId,
+    //             });
+    //         }
+
+    //         console.log(`📥 Consumer created: ${consumer.id} for ${socketId}`);
+    //     } catch (error) {
+    //         console.error(`❌ consume error:`, error.message);
+    //         if (callback) callback({ error: error.message });
+    //     }
+    // });
+// ─── 6️⃣ consume ─────────────────────────────────────────────
+socket.on('consume', async (...args) => {
+    const callback = extractCallback(...args);
+    const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+    try {
+        if (!sfu.isReady()) {
+            throw new Error('SFU not ready');
+        }
+
+        const {
+            transportId,
+            producerId,
+            rtpCapabilities,
+            roomId = getAuthorizedRoomId(data, socket)
+        } = data;
+
+        if (!transportId) {
+            throw new Error('transportId is required');
+        }
+        if (!producerId) {
+            throw new Error('producerId is required');
+        }
+        if (!rtpCapabilities) {
+            throw new Error('rtpCapabilities is required');
+        }
+
+        // ✅ CHECK: Does the producer exist?
+        const existingProducer = sfu.producerManager?.getProducer(producerId);
+        if (!existingProducer) {
+            console.warn(`⚠️ Producer "${producerId}" not found, skipping consume for ${socket.id}`);
             if (callback) {
-                callback({
-                    consumerId: consumer.id,
-                    rtpParameters: consumer.rtpParameters,
-                    kind: consumer.kind,
-                    producerId: consumer.producerId,
+                callback({ 
+                    error: 'Producer not found',
+                    producerId: producerId,
+                    skipped: true 
                 });
             }
-
-            console.log(`📥 Consumer created: ${consumer.id} for ${socketId}`);
-        } catch (error) {
-            console.error(`❌ consume error:`, error.message);
-            if (callback) callback({ error: error.message });
+            return;
         }
-    });
 
+        const consumer = await sfu.createConsumer({
+            transportId,
+            socketId: socket.id,
+            roomId,
+            producerId,
+            rtpCapabilities,
+            options: {
+                paused: false,
+                appData: {
+                    clientName: socket.user.username,
+                    role: socket.user.role
+                }
+            },
+        });
+        
+        if (consumer.kind === 'video') {
+            await consumer.requestKeyFrame();
+        }
+        
+        if (callback) {
+            callback({
+                consumerId: consumer.id,
+                rtpParameters: consumer.rtpParameters,
+                kind: consumer.kind,
+                producerId: consumer.producerId,
+            });
+        }
+
+        console.log(`📥 Consumer created: ${consumer.id} for ${socket.id}`);
+    } catch (error) {
+        console.error(`❌ consume error:`, error.message);
+        if (callback) callback({ error: error.message });
+    }
+});
     // ─── 7️⃣ pauseProducer ────────────────────────────────────────
     socket.on('pauseProducer', async (...args) => {
         const callback = extractCallback(...args);
@@ -769,13 +966,13 @@ io.on('connection', (socket) => {
             const { targetSocketId } = data;
 
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', { 
-                    command: 'getLocation', 
-                    payload: { requesterId: socket.id } 
+                socket.to(targetSocketId).emit('executeCommand', {
+                    command: 'getLocation',
+                    payload: { requesterId: socket.id }
                 });
                 console.log(`📍 Requested location from specific client: ${targetSocketId}`);
             } else {
-                socket.to(roomId).emit('executeCommand', { 
+                socket.to(roomId).emit('executeCommand', {
                     command: 'getLocation',
                     payload: { requesterId: socket.id }
                 });

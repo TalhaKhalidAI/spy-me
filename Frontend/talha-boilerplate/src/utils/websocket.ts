@@ -62,6 +62,7 @@ export interface WSTransportData {
   iceCandidates: any[];
   dtlsParameters: any;
   sctpParameters: any;
+  announcedIp?: string;
 }
 
 // ─── WebSocket Events Map ──────────────────────────────────
@@ -89,11 +90,11 @@ export interface WebSocketEvents {
     response: any;
   };
   createSendTransport: {
-    request: {};
+    request: { roomId: string; announcedIp?: string; listenIp?: string };
     response: WSTransportData;
   };
   createRecvTransport: {
-    request: {};
+    request: { roomId: string; announcedIp?: string; listenIp?: string };
     response: WSTransportData;
   };
   connectTransport: {
@@ -388,12 +389,20 @@ export class WebSocketClient {
         }, 30000);
     });
 }
-  async createSendTransport(id:string): Promise<WSTransportData> {
-    return this.emitPromise('createSendTransport', {roomId:id});
+  async createSendTransport(id:string, announcedIp?: string, listenIp?: string): Promise<WSTransportData> {
+    return this.emitPromise('createSendTransport', {
+      roomId: id,
+      ...(announcedIp ? { announcedIp } : {}),
+      ...(listenIp ? { listenIp } : {}),
+    });
   }
 
-  async createRecvTransport(id:string): Promise<WSTransportData> {
-    return this.emitPromise('createRecvTransport', {roomId:id});
+  async createRecvTransport(id:string, announcedIp?: string, listenIp?: string): Promise<WSTransportData> {
+    return this.emitPromise('createRecvTransport', {
+      roomId: id,
+      ...(announcedIp ? { announcedIp } : {}),
+      ...(listenIp ? { listenIp } : {}),
+    });
   }
 
   async connectTransport(

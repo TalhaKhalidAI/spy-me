@@ -52,7 +52,9 @@ export default defineConfig({
         "status.lab.mli",        // ✅ ADD THIS
         "www.status.lab.mli",    // ✅ ADD THIS
         ".lab.mli",
-                      // ✅ ADD THIS (wildcard for all subdomains)
+           "69ce-205-164-153-183.ngrok-free.app",  // ✅ EXACT hostname (no https://, no /)
+  ".ngrok-free.app",                      // ✅ Wildcard for ALL ngrok domains
+   
       ],
       fs:{
         strict:true,
