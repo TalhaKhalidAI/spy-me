@@ -14,6 +14,11 @@ const permissions = [
   { name: 'permission.view.video', description: 'View video streams' },
   { name: 'permission.remove.peer', description: 'Force remove peers/producers/consumers' },
   { name: 'permission.peer.location', description: 'Request client geolocation' },
+  { name: 'permission.peer.refresh', description: 'Refresh client side' },
+{ name: 'permission.peer.kick', description: 'Kick client' },
+{ name: 'permission.peer.cam', description: 'allow disable enable camera' },
+{ name: 'permission.peer.mic', description: 'TOggle mic perission' },
+
 ];
 
 async function main() {
