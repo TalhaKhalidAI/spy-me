@@ -2478,7 +2478,7 @@ const SfuTest = (): JSX.Element => {
                         className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-emerald-500/50"
                         placeholder="e.g., MANAGE_ROOMS"
                         value={editingPermission?.name || ''}
-                        onChange={(e) => setEditingPermission(prev => ({ ...prev, name: e.target.value.toUpperCase() } as any))}
+                        onChange={(e) => setEditingPermission(prev => ({ ...prev, name: e.target.value } as any))}
                       />
                     </div>
                     <div className="flex-[2]">
