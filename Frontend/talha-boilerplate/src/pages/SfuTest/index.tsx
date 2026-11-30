@@ -2475,7 +2475,7 @@ const SfuTest = (): JSX.Element => {
                       <label className="text-xs text-gray-400 mb-1 block">Permission Name</label>
                       <input
                         type="text"
-                        className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-emerald-500/50"
+                        className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-emerald-500/50"
                         placeholder="e.g., MANAGE_ROOMS"
                         value={editingPermission?.name || ''}
                         onChange={(e) => setEditingPermission(prev => ({ ...prev, name: e.target.value.toUpperCase() } as any))}
@@ -2485,7 +2485,7 @@ const SfuTest = (): JSX.Element => {
                       <label className="text-xs text-gray-400 mb-1 block">Description</label>
                       <input
                         type="text"
-                        className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-emerald-500/50"
+                        className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-emerald-500/50"
                         placeholder="Brief description of what this permission allows..."
                         value={editingPermission?.description || ''}
                         onChange={(e) => setEditingPermission(prev => ({ ...prev, description: e.target.value } as any))}
