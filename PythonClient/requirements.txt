@@ -1,0 +1,13 @@
+pydantic
+pydantic-settings
+websocket-client
+requests
+psutil
+pyautogui
+pillow
+python-dotenv
+aiortc
+opencv-python
+numpy
+pyaudio
+mss

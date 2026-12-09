@@ -263,3 +263,5 @@ src/certs**
 core.*
 pnpm-workspace.yaml
 .env
+.venv**
+PythonClient/.venv**
