@@ -1,13 +1,13 @@
 pydantic
 pydantic-settings
-websocket-client
+python-socketio[client]
 requests
 psutil
 pyautogui
 pillow
 python-dotenv
 aiortc
-opencv-python
+opencv-python-headless
 numpy
 pyaudio
 mss
