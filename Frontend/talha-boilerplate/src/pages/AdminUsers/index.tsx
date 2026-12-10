@@ -3,18 +3,10 @@ import {
   Box,
   Button,
   Container,
-  Paper,
   Typography,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   IconButton,
   Menu,
   MenuItem,
-  CircularProgress,
   Dialog,
   DialogTitle,
   DialogContent,
@@ -31,6 +23,14 @@ import { useGetAllUsers, useCreateUserMutation, useUpdatePasswordMutation } from
 import { toast } from 'react-toastify';
 import { useAuthStore } from '../../store/authStore';
 import { Navigate } from 'react-router-dom';
+import { DataGridTable, type DataGridColumn } from '../../components/DataGridTable';
+
+interface AdminUserRow extends Record<string, unknown> {
+  id: string | number;
+  username?: string;
+  email?: string;
+  role: string;
+}
 
 export default function AdminUsers() {
   const { user } = useAuthStore();
@@ -92,6 +92,37 @@ export default function AdminUsers() {
     });
   };
 
+  const userColumns: DataGridColumn<AdminUserRow>[] = [
+    { key: 'username', label: 'Username', sortable: true },
+    { key: 'email', label: 'Email', sortable: true },
+    {
+      key: 'role',
+      label: 'Role',
+      sortable: true,
+      render: (role: string) => (
+        <span className={`badge badge-sm ${role === 'ADMIN' ? 'badge-primary' : 'badge-ghost'}`}>
+          {role}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      sortable: false,
+      searchable: false,
+      align: 'right',
+      render: (_value: unknown, row: AdminUserRow) => (
+        <IconButton
+          aria-label={`Actions for ${row.username}`}
+          sx={{ color: 'inherit' }}
+          onClick={(event) => handleActionClick(event, row)}
+        >
+          <MoreVertIcon />
+        </IconButton>
+      ),
+    },
+  ];
+
   return (
     <Box sx={{
       minHeight: '100vh',
@@ -129,58 +160,21 @@ export default function AdminUsers() {
             </Alert>
           )}
 
-          <TableContainer component={Paper} sx={{
-            background: 'rgba(255, 255, 255, 0.05)',
-            backdropFilter: 'blur(20px)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            borderRadius: 2
-          }}>
-            <Table>
-              <TableHead>
-                <TableRow>
-                  <TableCell sx={{ color: 'rgba(255,255,255,0.7)', fontWeight: 'bold' }}>Username</TableCell>
-                  <TableCell sx={{ color: 'rgba(255,255,255,0.7)', fontWeight: 'bold' }}>Email</TableCell>
-                  <TableCell sx={{ color: 'rgba(255,255,255,0.7)', fontWeight: 'bold' }}>Role</TableCell>
-                  <TableCell align="right" sx={{ color: 'rgba(255,255,255,0.7)', fontWeight: 'bold' }}>Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {isLoading ? (
-                  <TableRow>
-                    <TableCell colSpan={4} align="center" sx={{ py: 5 }}>
-                      <CircularProgress sx={{ color: '#667eea' }} />
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  users?.map((user: any) => (
-                    <TableRow key={user.id} sx={{ '&:last-child td, &:last-child th': { border: 0 } }}>
-                      <TableCell sx={{ color: 'white' }}>{user.username}</TableCell>
-                      <TableCell sx={{ color: 'rgba(255,255,255,0.8)' }}>{user.email}</TableCell>
-                      <TableCell sx={{ color: 'rgba(255,255,255,0.8)' }}>
-                        <Box sx={{
-                          display: 'inline-block',
-                          px: 2,
-                          py: 0.5,
-                          borderRadius: 4,
-                          fontSize: '0.8rem',
-                          fontWeight: 'bold',
-                          background: user.role === 'ADMIN' ? 'rgba(102, 126, 234, 0.2)' : 'rgba(255,255,255,0.1)',
-                          color: user.role === 'ADMIN' ? '#667eea' : '#ccc'
-                        }}>
-                          {user.role}
-                        </Box>
-                      </TableCell>
-                      <TableCell align="right">
-                        <IconButton sx={{ color: 'white' }} onClick={(e) => handleActionClick(e, user)}>
-                          <MoreVertIcon />
-                        </IconButton>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
+          <div className="rounded-box border border-white/10 bg-white/5 p-2 backdrop-blur-xl">
+            <DataGridTable
+              columns={userColumns}
+              data={users ?? []}
+              rowKey="id"
+              themeMode="dark"
+              isLoading={isLoading}
+              autoDiscoverColumns={false}
+              itemsPerPage={10}
+              searchPlaceholder="Search users..."
+              emptyMessage="No users found."
+              maxHeight="min(65vh, 640px)"
+              className="text-white"
+            />
+          </div>
         </motion.div>
       </Container>
 

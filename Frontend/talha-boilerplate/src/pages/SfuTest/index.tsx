@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 console.log("CACHE BUST 2");
 import { useUpdatePasswordMutation, useUpdateProfileMutation, useAdminUpdateUserMutation, useGetDeletedUsers, useDeleteMeMutation, useRestoreUserMutation, useCreateUserMutation } from '../AdminUsers/query';
 import Table from './components/Table';
+import { DataGridTable, type DataGridColumn } from '../../components/DataGridTable';
 import {
   useRooms,
   useDeleteRoom,
@@ -54,6 +55,15 @@ const customIcon = new Icon({
   tooltipAnchor: [16, -28],
   shadowSize: [41, 41]
 });
+
+interface NodeStreamRow extends Record<string, unknown> {
+  id: string;
+  kind: string;
+  source?: string;
+  socketId: string;
+  paused: boolean;
+  producerId?: string;
+}
 
 const MapBoundsUpdater = ({ locations }: { locations: Record<string, { lat: number, lng: number }> }) => {
   const map = useMap();
@@ -1545,6 +1555,117 @@ const SfuTest = (): JSX.Element => {
     { key: 'consumer', label: 'Consumers' },
   ], []);
 
+  const producerColumns = useMemo<DataGridColumn<NodeStreamRow>[]>(() => [
+    {
+      key: 'id',
+      label: 'Hash ID',
+      render: (value: string) => <span className="font-mono text-xs">{value?.slice(0, 8) || '—'}...</span>,
+    },
+    {
+      key: 'kind',
+      label: 'Stream Type',
+      render: (value: string) => (
+        <span className={`badge badge-sm ${value === 'video' ? 'badge-info' : 'badge-secondary'}`}>{value || 'Unknown'}</span>
+      ),
+    },
+    { key: 'source', label: 'Source', hideOnMobile: true },
+    {
+      key: 'socketId',
+      label: 'Socket Hash',
+      hideOnMobile: true,
+      render: (value: string) => <span className="font-mono text-xs">{value?.slice(0, 8) || '—'}...</span>,
+    },
+    {
+      key: 'paused',
+      label: 'State',
+      render: (paused: boolean) => (
+        <span className={`badge badge-sm ${paused ? 'badge-warning' : 'badge-success'}`}>
+          {paused ? 'Suspended' : 'Live'}
+        </span>
+      ),
+    },
+    {
+      key: 'overrides',
+      label: 'Overrides',
+      sortable: false,
+      searchable: false,
+      align: 'right',
+      render: (_value: unknown, producer: NodeStreamRow) => (
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs text-warning"
+            onClick={() => handleRemoteRefresh(producer.socketId)}
+            title="Force Refresh"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs text-error"
+            onClick={() => handleForceCloseProducer(producer.id)}
+            title="Terminate Uplink"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
+      ),
+    },
+  ], [handleRemoteRefresh, handleForceCloseProducer]);
+
+  const consumerColumns = useMemo<DataGridColumn<NodeStreamRow>[]>(() => [
+    {
+      key: 'id',
+      label: 'Hash ID',
+      render: (value: string) => <span className="font-mono text-xs">{value?.slice(0, 8) || '—'}...</span>,
+    },
+    {
+      key: 'producerId',
+      label: 'Uplink Target',
+      hideOnMobile: true,
+      render: (value: string) => <span className="font-mono text-xs">{value?.slice(0, 8) || '—'}...</span>,
+    },
+    {
+      key: 'kind',
+      label: 'Stream Type',
+      render: (value: string) => (
+        <span className={`badge badge-sm ${value === 'video' ? 'badge-info' : 'badge-secondary'}`}>{value || 'Unknown'}</span>
+      ),
+    },
+    {
+      key: 'socketId',
+      label: 'Socket Hash',
+      hideOnMobile: true,
+      render: (value: string) => <span className="font-mono text-xs">{value?.slice(0, 8) || '—'}...</span>,
+    },
+    {
+      key: 'paused',
+      label: 'State',
+      render: (paused: boolean) => (
+        <span className={`badge badge-sm ${paused ? 'badge-warning' : 'badge-success'}`}>
+          {paused ? 'Suspended' : 'Live'}
+        </span>
+      ),
+    },
+    {
+      key: 'overrides',
+      label: 'Overrides',
+      sortable: false,
+      searchable: false,
+      align: 'right',
+      render: (_value: unknown, consumer: NodeStreamRow) => (
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs text-error"
+          onClick={() => handleForceCloseConsumer(consumer.id)}
+          title="Terminate Downlink"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+        </button>
+      ),
+    },
+  ], [handleForceCloseConsumer]);
+
   const userColumns = useMemo(() => [
     {
       key: 'username',
@@ -2256,100 +2377,33 @@ const SfuTest = (): JSX.Element => {
                 </div>
 
                 <div className="bg-black/40 border border-white/5 rounded-xl overflow-hidden min-h-[300px] relative">
-                  <div className="overflow-x-auto w-full p-2">
-                    {activeDetailTab === 'producers' && (
-                      producersList.length === 0 ? (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-600">
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 mb-3 opacity-20" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                          <span className="text-xs font-bold uppercase tracking-widest">No Uplinks Detected</span>
-                        </div>
-                      ) : (
-                        <table className="w-full text-left text-sm">
-                          <thead>
-                            <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-widest">
-                              <th className="px-4 py-3 font-medium">Hash ID</th>
-                              <th className="px-4 py-3 font-medium">Stream Type</th>
-                              <th className="px-4 py-3 font-medium">Source</th>
-                              <th className="px-4 py-3 font-medium">Socket Hash</th>
-                              <th className="px-4 py-3 font-medium">State</th>
-                              <th className="px-4 py-3 font-medium text-right">Overrides</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-white/5 text-gray-300">
-                            {producersList.map((producer: any) => (
-                              <tr key={producer.id} className="hover:bg-white/[0.02] transition-colors">
-                                <td className="px-4 py-3 font-mono text-xs">{producer.id.slice(0, 8)}...</td>
-                                <td className="px-4 py-3">
-                                  <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${producer.kind === 'video' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 'bg-purple-500/10 text-purple-400 border border-purple-500/20'}`}>{producer.kind}</span>
-                                </td>
-                                <td className="px-4 py-3 text-xs">{producer.source}</td>
-                                <td className="px-4 py-3 font-mono text-xs text-gray-500">{producer.socketId.slice(0, 8)}...</td>
-                                <td className="px-4 py-3">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className={`w-1.5 h-1.5 rounded-full ${producer.paused ? 'bg-amber-500' : 'bg-emerald-500'}`}></span>
-                                    <span className="text-xs font-medium">{producer.paused ? 'Suspended' : 'Live'}</span>
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3 text-right">
-                                  <div className="flex items-center justify-end gap-2">
-                                    <button className="p-1.5 rounded bg-white/5 hover:bg-amber-500/20 text-gray-400 hover:text-amber-400 transition-colors border border-transparent hover:border-amber-500/30" onClick={() => handleRemoteRefresh(producer.socketId)} title="Force Refresh">
-                                      <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                                    </button>
-                                    <button className="p-1.5 rounded bg-white/5 hover:bg-rose-500/20 text-gray-400 hover:text-rose-400 transition-colors border border-transparent hover:border-rose-500/30" onClick={() => handleForceCloseProducer(producer.id)} title="Terminate Uplink">
-                                      <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )
-                    )}
-
-                    {activeDetailTab === 'consumers' && (
-                      consumersList.length === 0 ? (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-600">
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 mb-3 opacity-20" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
-                          <span className="text-xs font-bold uppercase tracking-widest">No Downlinks Active</span>
-                        </div>
-                      ) : (
-                        <table className="w-full text-left text-sm">
-                          <thead>
-                            <tr className="border-b border-white/5 text-gray-500 text-[10px] uppercase tracking-widest">
-                              <th className="px-4 py-3 font-medium">Hash ID</th>
-                              <th className="px-4 py-3 font-medium">Uplink Target</th>
-                              <th className="px-4 py-3 font-medium">Stream Type</th>
-                              <th className="px-4 py-3 font-medium">Socket Hash</th>
-                              <th className="px-4 py-3 font-medium">State</th>
-                              <th className="px-4 py-3 font-medium text-right">Overrides</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-white/5 text-gray-300">
-                            {consumersList.map((consumer: any) => (
-                              <tr key={consumer.id} className="hover:bg-white/[0.02] transition-colors">
-                                <td className="px-4 py-3 font-mono text-xs">{consumer.id.slice(0, 8)}...</td>
-                                <td className="px-4 py-3 font-mono text-xs text-gray-500">{consumer.producerId.slice(0, 8)}...</td>
-                                <td className="px-4 py-3">
-                                  <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${consumer.kind === 'video' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 'bg-purple-500/10 text-purple-400 border border-purple-500/20'}`}>{consumer.kind}</span>
-                                </td>
-                                <td className="px-4 py-3 font-mono text-xs text-gray-500">{consumer.socketId.slice(0, 8)}...</td>
-                                <td className="px-4 py-3">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className={`w-1.5 h-1.5 rounded-full ${consumer.paused ? 'bg-amber-500' : 'bg-emerald-500'}`}></span>
-                                    <span className="text-xs font-medium">{consumer.paused ? 'Suspended' : 'Live'}</span>
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3 text-right">
-                                  <button className="p-1.5 rounded bg-white/5 hover:bg-rose-500/20 text-gray-400 hover:text-rose-400 transition-colors border border-transparent hover:border-rose-500/30 inline-flex" onClick={() => handleForceCloseConsumer(consumer.id)} title="Terminate Downlink">
-                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-                                  </button>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )
+                  <div className="w-full p-2">
+                    {activeDetailTab === 'producers' ? (
+                      <DataGridTable
+                        columns={producerColumns}
+                        data={producersList}
+                        rowKey="id"
+                        themeMode="dark"
+                        autoDiscoverColumns={false}
+                        itemsPerPage={10}
+                        maxHeight="min(45vh, 360px)"
+                        emptyMessage="No uplinks detected"
+                        searchPlaceholder="Search uplinks..."
+                        className="text-gray-200"
+                      />
+                    ) : (
+                      <DataGridTable
+                        columns={consumerColumns}
+                        data={consumersList}
+                        rowKey="id"
+                        themeMode="dark"
+                        autoDiscoverColumns={false}
+                        itemsPerPage={10}
+                        maxHeight="min(45vh, 360px)"
+                        emptyMessage="No downlinks active"
+                        searchPlaceholder="Search downlinks..."
+                        className="text-gray-200"
+                      />
                     )}
                   </div>
                 </div>
@@ -2929,55 +2983,6 @@ const SfuTest = (): JSX.Element => {
            border: 1px solid rgba(255,255,255,0.1) !important;
         }
 
-        /* Mobile Responsive Card Grid Layout */
-        @media (max-width: 768px) {
-           .custom-dark-table table, 
-           .custom-dark-table tbody, 
-           .custom-dark-table tr, 
-           .custom-dark-table td {
-              display: block;
-              width: 100%;
-           }
-           .custom-dark-table thead {
-              display: none;
-           }
-           .custom-dark-table tr {
-              margin-bottom: 1rem;
-              background-color: rgba(0,0,0,0.2) !important;
-              border: 1px solid rgba(255,255,255,0.1) !important;
-              border-radius: 1rem;
-              padding: 0.5rem;
-           }
-           .custom-dark-table td {
-              display: flex;
-              justify-content: space-between;
-              align-items: center;
-              border-bottom: 1px solid rgba(255,255,255,0.05) !important;
-              padding: 0.75rem 1rem !important;
-              text-align: right;
-           }
-           .custom-dark-table td:last-child {
-              border-bottom: none !important;
-           }
-           .custom-dark-table td::before {
-              content: attr(data-label);
-              font-size: 0.65rem;
-              text-transform: uppercase;
-              letter-spacing: 0.05em;
-              color: #9ca3af;
-              font-weight: 700;
-              text-align: left;
-              margin-right: 1rem;
-           }
-           /* Specific fix for Actions cell */
-           .custom-dark-table td[data-label="Actions"] {
-              justify-content: space-between;
-           }
-           .custom-dark-table td[data-label="Actions"] > div {
-              justify-content: flex-end;
-              flex: 1;
-           }
-        }
       `}</style>
     </div>
   );

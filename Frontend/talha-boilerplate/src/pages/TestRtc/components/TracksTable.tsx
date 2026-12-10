@@ -7,23 +7,16 @@ import {
   Box,
   TextField,
   Button,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Paper,
   Chip,
   Alert,
   CircularProgress,
-  Typography
 } from '@mui/material';
 import {
   Refresh as RefreshIcon,
   CheckCircle as CheckCircleIcon,
   Cancel as CancelIcon
 } from '@mui/icons-material';
+import { DataGridTable, type DataGridColumn } from '../../../components/DataGridTable';
 
 interface TracksTableProps {
   selectedPeer: string;
@@ -52,6 +45,71 @@ export function TracksTable({ selectedPeer, setSelectedPeer }: TracksTableProps)
   }
 
   const tracks = tracksQuery.data?.tracks || [];
+  const columns: DataGridColumn<Track>[] = [
+    {
+      key: 'track_id',
+      label: 'Track ID',
+      render: (trackId: string) => (
+        <span className="font-mono text-sm">{trackId.substring(0, 12)}...</span>
+      ),
+    },
+    {
+      key: 'kind',
+      label: 'Kind',
+      render: (kind: string) => (
+        <Chip label={kind} size="small" color={kind === 'video' ? 'info' : 'success'} />
+      ),
+    },
+    {
+      key: 'enabled',
+      label: 'Status',
+      render: (enabled: boolean) => (
+        <Chip
+          icon={enabled ? <CheckCircleIcon /> : <CancelIcon />}
+          label={enabled ? 'Enabled' : 'Disabled'}
+          size="small"
+          color={enabled ? 'success' : 'error'}
+          variant="outlined"
+        />
+      ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      sortable: false,
+      searchable: false,
+      render: (_value: unknown, track: Track) => (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="small"
+            variant="outlined"
+            color={track.enabled ? 'warning' : 'success'}
+            onClick={() => enableTrack.mutate({
+              peerId: selectedPeer,
+              trackId: track.track_id,
+              enabled: !track.enabled,
+            })}
+            disabled={enableTrack.isPending}
+          >
+            {track.enabled ? 'Disable' : 'Enable'}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            color="error"
+            onClick={() => {
+              if (confirm(`Remove track "${track.track_id}"?`)) {
+                removeTrack.mutate({ peerId: selectedPeer, trackId: track.track_id });
+              }
+            }}
+            disabled={removeTrack.isPending}
+          >
+            Remove
+          </Button>
+        </div>
+      ),
+    },
+  ];
 
   return (
     <Box>
@@ -75,85 +133,16 @@ export function TracksTable({ selectedPeer, setSelectedPeer }: TracksTableProps)
         </Button>
       </Box>
 
-      <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
-        <Table>
-          <TableHead sx={{ bgcolor: 'action.hover' }}>
-            <TableRow>
-              <TableCell>Track ID</TableCell>
-              <TableCell>Kind</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell>Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {tracks.map((track: Track) => (
-              <TableRow key={track.track_id}>
-                <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.875rem' }}>
-                  {track.track_id.substring(0, 12)}...
-                </TableCell>
-                <TableCell>
-                  <Chip 
-                    label={track.kind} 
-                    size="small" 
-                    color={track.kind === 'video' ? 'info' : 'success'} 
-                  />
-                </TableCell>
-                <TableCell>
-                  <Chip 
-                    icon={track.enabled ? <CheckCircleIcon /> : <CancelIcon />}
-                    label={track.enabled ? 'Enabled' : 'Disabled'} 
-                    size="small" 
-                    color={track.enabled ? 'success' : 'error'} 
-                    variant="outlined"
-                  />
-                </TableCell>
-                <TableCell>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    color={track.enabled ? 'warning' : 'success'}
-                    onClick={() => {
-                      enableTrack.mutate({
-                        peerId: selectedPeer,
-                        trackId: track.track_id,
-                        enabled: !track.enabled,
-                      });
-                    }}
-                    disabled={enableTrack.isPending}
-                    sx={{ mr: 1 }}
-                  >
-                    {track.enabled ? 'Disable' : 'Enable'}
-                  </Button>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    color="error"
-                    onClick={() => {
-                      if (confirm(`Remove track "${track.track_id}"?`)) {
-                        removeTrack.mutate({
-                          peerId: selectedPeer,
-                          trackId: track.track_id,
-                        });
-                      }
-                    }}
-                    disabled={removeTrack.isPending}
-                  >
-                    Remove
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-            {tracks.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={4} align="center" sx={{ py: 5 }}>
-                  <Typography variant="h4" mb={1}>🎵</Typography>
-                  <Typography color="text.secondary">No tracks found for this peer.</Typography>
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </TableContainer>
+      <DataGridTable
+        columns={columns}
+        data={tracks}
+        rowKey="track_id"
+        itemsPerPage={10}
+        autoDiscoverColumns={false}
+        searchPlaceholder="Search tracks..."
+        emptyMessage="No tracks found for this peer."
+        maxHeight="min(60vh, 480px)"
+      />
     </Box>
   );
 }
