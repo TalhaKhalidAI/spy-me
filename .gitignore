@@ -265,3 +265,5 @@ pnpm-workspace.yaml
 .env
 .venv**
 PythonClient/.venv**
+PythonClient/build**
+PythonClient/dist**
