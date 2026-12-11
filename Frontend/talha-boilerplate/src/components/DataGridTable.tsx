@@ -114,6 +114,7 @@ export const DataGridTable = <T extends Record<string, any>>({
     hover: isDarkMode ? '#0D1B3E' : theme.palette.action.hover,
     row: isDarkMode ? 'rgba(7, 17, 29, 0.45)' : theme.palette.action.hover,
   };
+  
   // ─── State ──────────────────────────────────────────────────
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(initialItemsPerPage);
@@ -122,6 +123,8 @@ export const DataGridTable = <T extends Record<string, any>>({
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(defaultSortDirection);
   const containerRef = useRef<HTMLDivElement>(null);
   const [expandedRowKeys, setExpandedRowKeys] = useState<Record<string, boolean>>({});
+  
+  // ✅ NAYA: Mobile detect karne ke liye state
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 849px)').matches : false
   );
@@ -746,7 +749,7 @@ export const DataGridTable = <T extends Record<string, any>>({
                 gap: 6,
               }}
             >
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#38BDF8', textTransform: 'uppercase', mb: 4 } as any}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#38BDF8', textTransform: 'uppercase', marginBottom: 4 }}>
                 Column Chooser
               </div>
               {columns.map((c) => (
@@ -845,7 +848,7 @@ export const DataGridTable = <T extends Record<string, any>>({
       <div
         style={{
           width: '100%',
-          overflowX: 'auto',
+          overflowX: isMobile ? 'hidden' : 'auto', // ✅ Mobile par overflow-x band
           overflowY: 'auto',
           maxHeight,
           borderRadius: 12,
@@ -855,287 +858,327 @@ export const DataGridTable = <T extends Record<string, any>>({
         }}
         className="overflow-auto rounded-box border border-base-300 bg-base-100"
       >
-        <table className="table table-sm w-full" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize }}>
-          <thead style={{ position: 'sticky', top: 0, zIndex: 2, backgroundColor: gridColors.surfaceRaised, borderBottom: `1px solid ${gridColors.border}` }}>
-            <tr>
-              {hasExpandable && <th style={{ width: 34, textAlign: 'center', padding: cellPadding }} />}
-              {hasCheckbox && (
-                <th style={{ width: 42, textAlign: 'center', padding: cellPadding }}>
-                  <CyberCheckbox checked={isAllSelected} indeterminate={isIndeterminate} onChange={(c) => onSelectAll?.(c)} />
-                </th>
-              )}
-              {showRowNumbers && (
-                <th style={{ width: 44, textAlign: 'center', padding: cellPadding, color: '#64748B', fontSize: '0.75rem' }}>
-                  #
-                </th>
-              )}
-              {visibleColumns.map((col) => {
-                const isSorted = sortKey === col.key;
-                return (
+        {/* ✅ NAYA: Mobile par Cards view, Desktop par Table view */}
+        {isMobile ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 10 }}>
+            {paginatedRows.map((item, idx) => {
+              if (item.type === 'group') return null; // Mobile par grouping skip (abhi ke liye)
+              
+              const { row } = item;
+              const rowId = row[rowKey] ?? idx;
+              
+              return (
+                <div key={rowId} style={{ 
+                    backgroundColor: gridColors.surfaceRaised, 
+                    border: `1px solid ${gridColors.border}`, 
+                    borderRadius: 8, 
+                    padding: 12 
+                }}>
+                    {/* Har column ko ek row ki tarah dikhayein */}
+                    {visibleColumns.map((col) => (
+                        <div key={col.key} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${gridColors.border}` }}>
+                            <span style={{ fontWeight: 'bold', color: gridColors.muted, fontSize: '0.75rem', textTransform: 'uppercase' }}>
+                                {col.label}
+                            </span>
+                            <span style={{ color: gridColors.text, fontSize: '0.85rem', textAlign: 'right' }}>
+                                {col.render ? col.render(row[col.key], row) : (row[col.key] ?? '-')}
+                            </span>
+                        </div>
+                    ))}
+                    
+                    {/* Actions */}
+                    {hasActions && (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+                            {renderActionButtons(row, item.index)}
+                        </div>
+                    )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <table className="table table-sm w-full" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize }}>
+            <thead style={{ position: 'sticky', top: 0, zIndex: 2, backgroundColor: gridColors.surfaceRaised, borderBottom: `1px solid ${gridColors.border}` }}>
+              <tr>
+                {hasExpandable && <th style={{ width: 34, textAlign: 'center', padding: cellPadding }} />}
+                {hasCheckbox && (
+                  <th style={{ width: 42, textAlign: 'center', padding: cellPadding }}>
+                    <CyberCheckbox checked={isAllSelected} indeterminate={isIndeterminate} onChange={(c) => onSelectAll?.(c)} />
+                  </th>
+                )}
+                {showRowNumbers && (
+                  <th style={{ width: 44, textAlign: 'center', padding: cellPadding, color: '#64748B', fontSize: '0.75rem' }}>
+                    #
+                  </th>
+                )}
+                {visibleColumns.map((col) => {
+                  const isSorted = sortKey === col.key;
+                  return (
+                    <th
+                      key={col.key}
+                      draggable={col.groupable !== false}
+                      onDragStart={(e) => {
+                        setDraggedColKey(col.key);
+                        e.dataTransfer.setData('text/plain', col.key);
+                      }}
+                      onClick={() => col.sortable !== false && handleSort(col.key)}
+                      title={col.groupable !== false ? 'Click to sort · Drag to Group Panel to group' : undefined}
+                      style={{
+                        padding: cellPadding,
+                        color: isSorted ? '#38BDF8' : gridColors.muted,
+                        fontWeight: 700,
+                        fontSize: '0.75rem',
+                        letterSpacing: '0.05em',
+                        textTransform: 'uppercase',
+                        cursor: col.sortable !== false ? 'pointer' : 'grab',
+                        userSelect: 'none',
+                        textAlign: col.align || 'left',
+                        width: col.width,
+                      }}
+                    >
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span>{col.label}</span>
+                        {col.sortable !== false && (
+                          <span style={{ fontSize: '0.8rem', color: isSorted ? '#38BDF8' : '#475569' }}>
+                            {isSorted ? (sortDirection === 'asc' ? '↑' : '↓') : '↕'}
+                          </span>
+                        )}
+                      </div>
+                    </th>
+                  );
+                })}
+                {hasActions && (
                   <th
-                    key={col.key}
-                    draggable={col.groupable !== false}
-                    onDragStart={(e) => {
-                      setDraggedColKey(col.key);
-                      e.dataTransfer.setData('text/plain', col.key);
-                    }}
-                    onClick={() => col.sortable !== false && handleSort(col.key)}
-                    title={col.groupable !== false ? 'Click to sort · Drag to Group Panel to group' : undefined}
                     style={{
+                      width: 'auto',
+                      minWidth: 120,
+                      whiteSpace: 'nowrap',
+                      textAlign: 'right',
                       padding: cellPadding,
-                      color: isSorted ? '#38BDF8' : gridColors.muted,
+                      color: '#94A3B8',
                       fontWeight: 700,
                       fontSize: '0.75rem',
                       letterSpacing: '0.05em',
                       textTransform: 'uppercase',
-                      cursor: col.sortable !== false ? 'pointer' : 'grab',
-                      userSelect: 'none',
-                      textAlign: col.align || 'left',
-                      width: col.width,
                     }}
                   >
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <span>{col.label}</span>
-                      {col.sortable !== false && (
-                        <span style={{ fontSize: '0.8rem', color: isSorted ? '#38BDF8' : '#475569' }}>
-                          {isSorted ? (sortDirection === 'asc' ? '↑' : '↓') : '↕'}
-                        </span>
-                      )}
-                    </div>
+                    Actions
                   </th>
-                );
-              })}
-              {hasActions && (
-                <th
-                  style={{
-                    width: 'auto',
-                    minWidth: 120,
-                    whiteSpace: 'nowrap',
-                    textAlign: 'right',
-                    padding: cellPadding,
-                    color: '#94A3B8',
-                    fontWeight: 700,
-                    fontSize: '0.75rem',
-                    letterSpacing: '0.05em',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  Actions
-                </th>
-              )}
-            </tr>
-
-            {/* Per-Column Filter Row */}
-            {showFilterRow && (
-              <tr style={{ backgroundColor: gridColors.surfaceInset, borderBottom: `1px solid ${gridColors.border}` }}>
-                {hasExpandable && <th />}
-                {hasCheckbox && <th />}
-                {showRowNumbers && <th />}
-                {visibleColumns.map((col) => (
-                  <th key={`filter-${col.key}`} style={{ padding: '6px 8px' }}>
-                    {col.filterable !== false && col.searchable !== false ? (
-                      <input
-                        type="text"
-                        placeholder={`Filter ${col.label}...`}
-                        value={columnFilters[col.key] || ''}
-                        onChange={(e) =>
-                          setColumnFilters((prev) => ({ ...prev, [col.key]: e.target.value }))
-                        }
-                        style={{
-                          width: '100%',
-                          boxSizing: 'border-box',
-                          padding: '4px 8px',
-                          backgroundColor: gridColors.surface,
-                          border: `1px solid ${gridColors.border}`,
-                          borderRadius: 6,
-                          color: gridColors.text,
-                          fontSize: '0.75rem',
-                          fontWeight: 400,
-                          outline: 'none',
-                        }}
-                      />
-                    ) : null}
-                  </th>
-                ))}
-                {hasActions && <th />}
+                )}
               </tr>
-            )}
-          </thead>
 
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={totalColSpan} style={{ textAlign: 'center', padding: '44px 16px', color: gridColors.muted }}>
-                  Loading live data...
-                </td>
-              </tr>
-            ) : paginatedRows.length === 0 ? (
-              <tr>
-                <td colSpan={totalColSpan} style={{ textAlign: 'center', padding: '40px 16px', color: gridColors.subtle }}>
-                  <div style={{ fontSize: 28, marginBottom: 6 }}>📭</div>
-                  <div>{emptyMessage}</div>
-                </td>
-              </tr>
-            ) : (
-              paginatedRows.map((item, idx) => {
-                if (item.type === 'group') {
-                  const isCollapsed = Boolean(collapsedGroups[item.groupKey]);
-                  return (
-                    <tr
-                      key={`grp-${item.groupKey}`}
-                      onClick={() => toggleGroupExpand(item.groupKey)}
-                      style={{
-                        backgroundColor: 'rgba(56, 189, 248, 0.08)',
-                        borderBottom: '1px solid rgba(30, 41, 59, 0.8)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <td colSpan={totalColSpan} style={{ padding: '9px 14px', paddingLeft: 14 + item.depth * 22 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <span style={{ color: '#38BDF8', fontSize: '0.75rem', fontWeight: 700 }}>
-                            {isCollapsed ? '▶' : '▼'}
-                          </span>
-                          <span style={{ color: gridColors.muted, fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase' }}>
-                            {item.label}:
-                          </span>
-                          <span style={{ color: gridColors.text, fontWeight: 700, fontSize: '0.84rem' }}>{item.value}</span>
-                          <span
-                            style={{
-                              padding: '1px 8px',
-                              borderRadius: 999,
-                              backgroundColor: 'rgba(56, 189, 248, 0.16)',
-                              color: '#38BDF8',
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                            }}
-                          >
-                            {item.count} {item.count === 1 ? 'record' : 'records'}
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                }
-
-                const { row, index } = item;
-                const rowId = row[rowKey] ?? idx;
-                const isExpanded = Boolean(expandedRowKeys[String(rowId)]);
-                const isSelected = isRowSelected(row);
-                const isDisabled = checkboxDisabled?.(row) || false;
-                const isEven = idx % 2 === 0;
-                const bg = isSelected
-                  ? 'rgba(56, 189, 248, 0.12)'
-                  : zebra && !isEven
-                    ? gridColors.row
-                    : 'transparent';
-
-                return (
-                  <React.Fragment key={rowId}>
-                    <tr
-                      onClick={() => onRowClick?.(row, index)}
-                      style={{
-                        backgroundColor: bg,
-                        borderBottom: `1px solid ${gridColors.border}`,
-                        cursor: onRowClick ? 'pointer' : 'default',
-                        transition: 'background-color 0.15s ease',
-                      }}
-                      onMouseEnter={(e) => {
-                        if (hover) e.currentTarget.style.backgroundColor = isSelected ? 'rgba(56, 189, 248, 0.18)' : gridColors.hover;
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = bg;
-                      }}
-                    >
-                      {hasExpandable && (
-                        <td
-                          style={{ textAlign: 'center', padding: cellPadding, width: 34 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleRowExpand(rowId);
+              {/* Per-Column Filter Row */}
+              {showFilterRow && (
+                <tr style={{ backgroundColor: gridColors.surfaceInset, borderBottom: `1px solid ${gridColors.border}` }}>
+                  {hasExpandable && <th />}
+                  {hasCheckbox && <th />}
+                  {showRowNumbers && <th />}
+                  {visibleColumns.map((col) => (
+                    <th key={`filter-${col.key}`} style={{ padding: '6px 8px' }}>
+                      {col.filterable !== false && col.searchable !== false ? (
+                        <input
+                          type="text"
+                          placeholder={`Filter ${col.label}...`}
+                          value={columnFilters[col.key] || ''}
+                          onChange={(e) =>
+                            setColumnFilters((prev) => ({ ...prev, [col.key]: e.target.value }))
+                          }
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            padding: '4px 8px',
+                            backgroundColor: gridColors.surface,
+                            border: `1px solid ${gridColors.border}`,
+                            borderRadius: 6,
+                            color: gridColors.text,
+                            fontSize: '0.75rem',
+                            fontWeight: 400,
+                            outline: 'none',
                           }}
-                        >
-                          <button
-                            type="button"
-                            style={{
-                              width: 22,
-                              height: 22,
-                              borderRadius: 6,
-                              border: `1px solid ${gridColors.border}`,
-                              backgroundColor: isExpanded ? 'rgba(56, 189, 248, 0.16)' : gridColors.surfaceRaised,
-                              color: isExpanded ? '#38BDF8' : gridColors.muted,
-                              cursor: 'pointer',
-                              fontSize: '0.68rem',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            {isExpanded ? '▼' : '▶'}
-                          </button>
-                        </td>
-                      )}
-                      {hasCheckbox && (
-                        <td style={{ textAlign: 'center', padding: cellPadding }} onClick={(e) => e.stopPropagation()}>
-                          <CyberCheckbox
-                            checked={isSelected}
-                            disabled={isDisabled}
-                            onChange={(checked) => onRowSelect?.(row, checked)}
-                          />
-                        </td>
-                      )}
-                      {showRowNumbers && (
-                        <td style={{ textAlign: 'center', padding: cellPadding, color: gridColors.subtle, fontFamily: 'monospace', fontSize: '0.78rem' }}>
-                          {index + 1}
-                        </td>
-                      )}
-                      {visibleColumns.map((col) => (
-                        <td key={col.key} style={{ padding: cellPadding, color: gridColors.text, textAlign: col.align || 'left' }}>
-                          {col.render ? col.render(row[col.key], row) : (row[col.key] ?? '-')}
-                        </td>
-                      ))}
-                      {hasActions && (
-                        <td style={{ textAlign: 'right', padding: cellPadding, whiteSpace: isMobile ? 'normal' : 'nowrap', width: isMobile ? 'auto' : '1%' }}>
-                          {renderActionButtons(row, index)}
-                        </td>
-                      )}
-                    </tr>
-                    {hasExpandable && isExpanded && (
-                      <tr style={{ backgroundColor: 'rgba(7, 17, 29, 0.85)', borderBottom: '1px solid rgba(30, 41, 59, 0.7)' }}>
-                        <td colSpan={totalColSpan} style={{ padding: '12px 16px' }}>
-                          {renderExpandedRow ? (
-                            renderExpandedRow(row)
-                          ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, color: gridColors.text }}>
-                              {hiddenMobileColumns.map((col) => (
-                                <div
-                                  key={col.key}
-                                  style={{
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: 2,
-                                    paddingBottom: 6,
-                                    borderBottom: `1px solid ${gridColors.border}`,
-                                  }}
-                                >
-                                  <span style={{ fontSize: '0.68rem', fontWeight: 700, color: gridColors.subtle, textTransform: 'uppercase' }}>
-                                    {col.label}
-                                  </span>
-                                  <div style={{ fontSize: '0.82rem', color: gridColors.text }}>
-                                    {col.render ? col.render(row[col.key], row) : (row[col.key] ?? '-')}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                        />
+                      ) : null}
+                    </th>
+                  ))}
+                  {hasActions && <th />}
+                </tr>
+              )}
+            </thead>
+
+            <tbody>
+              {isLoading ? (
+                <tr>
+                  <td colSpan={totalColSpan} style={{ textAlign: 'center', padding: '44px 16px', color: gridColors.muted }}>
+                    Loading live data...
+                  </td>
+                </tr>
+              ) : paginatedRows.length === 0 ? (
+                <tr>
+                  <td colSpan={totalColSpan} style={{ textAlign: 'center', padding: '40px 16px', color: gridColors.subtle }}>
+                    <div style={{ fontSize: 28, marginBottom: 6 }}>📭</div>
+                    <div>{emptyMessage}</div>
+                  </td>
+                </tr>
+              ) : (
+                paginatedRows.map((item, idx) => {
+                  if (item.type === 'group') {
+                    const isCollapsed = Boolean(collapsedGroups[item.groupKey]);
+                    return (
+                      <tr
+                        key={`grp-${item.groupKey}`}
+                        onClick={() => toggleGroupExpand(item.groupKey)}
+                        style={{
+                          backgroundColor: 'rgba(56, 189, 248, 0.08)',
+                          borderBottom: '1px solid rgba(30, 41, 59, 0.8)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <td colSpan={totalColSpan} style={{ padding: '9px 14px', paddingLeft: 14 + item.depth * 22 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <span style={{ color: '#38BDF8', fontSize: '0.75rem', fontWeight: 700 }}>
+                              {isCollapsed ? '▶' : '▼'}
+                            </span>
+                            <span style={{ color: gridColors.muted, fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase' }}>
+                              {item.label}:
+                            </span>
+                            <span style={{ color: gridColors.text, fontWeight: 700, fontSize: '0.84rem' }}>{item.value}</span>
+                            <span
+                              style={{
+                                padding: '1px 8px',
+                                borderRadius: 999,
+                                backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                                color: '#38BDF8',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                              }}
+                            >
+                              {item.count} {item.count === 1 ? 'record' : 'records'}
+                            </span>
+                          </div>
                         </td>
                       </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+                    );
+                  }
+
+                  const { row, index } = item;
+                  const rowId = row[rowKey] ?? idx;
+                  const isExpanded = Boolean(expandedRowKeys[String(rowId)]);
+                  const isSelected = isRowSelected(row);
+                  const isDisabled = checkboxDisabled?.(row) || false;
+                  const isEven = idx % 2 === 0;
+                  const bg = isSelected
+                    ? 'rgba(56, 189, 248, 0.12)'
+                    : zebra && !isEven
+                      ? gridColors.row
+                      : 'transparent';
+
+                  return (
+                    <React.Fragment key={rowId}>
+                      <tr
+                        onClick={() => onRowClick?.(row, index)}
+                        style={{
+                          backgroundColor: bg,
+                          borderBottom: `1px solid ${gridColors.border}`,
+                          cursor: onRowClick ? 'pointer' : 'default',
+                          transition: 'background-color 0.15s ease',
+                        }}
+                        onMouseEnter={(e) => {
+                          if (hover) e.currentTarget.style.backgroundColor = isSelected ? 'rgba(56, 189, 248, 0.18)' : gridColors.hover;
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = bg;
+                        }}
+                      >
+                        {hasExpandable && (
+                          <td
+                            style={{ textAlign: 'center', padding: cellPadding, width: 34 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleRowExpand(rowId);
+                            }}
+                          >
+                            <button
+                              type="button"
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: 6,
+                                border: `1px solid ${gridColors.border}`,
+                                backgroundColor: isExpanded ? 'rgba(56, 189, 248, 0.16)' : gridColors.surfaceRaised,
+                                color: isExpanded ? '#38BDF8' : gridColors.muted,
+                                cursor: 'pointer',
+                                fontSize: '0.68rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {isExpanded ? '▼' : '▶'}
+                            </button>
+                          </td>
+                        )}
+                        {hasCheckbox && (
+                          <td style={{ textAlign: 'center', padding: cellPadding }} onClick={(e) => e.stopPropagation()}>
+                            <CyberCheckbox
+                              checked={isSelected}
+                              disabled={isDisabled}
+                              onChange={(checked) => onRowSelect?.(row, checked)}
+                            />
+                          </td>
+                        )}
+                        {showRowNumbers && (
+                          <td style={{ textAlign: 'center', padding: cellPadding, color: gridColors.subtle, fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                            {index + 1}
+                          </td>
+                        )}
+                        {visibleColumns.map((col) => (
+                          <td key={col.key} style={{ padding: cellPadding, color: gridColors.text, textAlign: col.align || 'left' }}>
+                            {col.render ? col.render(row[col.key], row) : (row[col.key] ?? '-')}
+                          </td>
+                        ))}
+                        {hasActions && (
+                          <td style={{ textAlign: 'right', padding: cellPadding, whiteSpace: isMobile ? 'normal' : 'nowrap', width: isMobile ? 'auto' : '1%' }}>
+                            {renderActionButtons(row, index)}
+                          </td>
+                        )}
+                      </tr>
+                      {hasExpandable && isExpanded && (
+                        <tr style={{ backgroundColor: 'rgba(7, 17, 29, 0.85)', borderBottom: '1px solid rgba(30, 41, 59, 0.7)' }}>
+                          <td colSpan={totalColSpan} style={{ padding: '12px 16px' }}>
+                            {renderExpandedRow ? (
+                              renderExpandedRow(row)
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, color: gridColors.text }}>
+                                {hiddenMobileColumns.map((col) => (
+                                  <div
+                                    key={col.key}
+                                    style={{
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: 2,
+                                      paddingBottom: 6,
+                                      borderBottom: `1px solid ${gridColors.border}`,
+                                    }}
+                                  >
+                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: gridColors.subtle, textTransform: 'uppercase' }}>
+                                      {col.label}
+                                    </span>
+                                    <div style={{ fontSize: '0.82rem', color: gridColors.text }}>
+                                      {col.render ? col.render(row[col.key], row) : (row[col.key] ?? '-')}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {/* ─── Pagination + Page Size Selector ─────────────────── */}

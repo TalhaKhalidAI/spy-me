@@ -44,6 +44,7 @@ import 'leaflet/dist/leaflet.css';
 import iconRetinaUrl from 'leaflet/dist/images/marker-icon-2x.png';
 import iconUrl from 'leaflet/dist/images/marker-icon.png';
 import shadowUrl from 'leaflet/dist/images/marker-shadow.png';
+import { useMediaQuery } from '@mui/material';
 
 const customIcon = new Icon({
   iconRetinaUrl,
@@ -352,6 +353,7 @@ const VideoModal = ({
 
 // ─── Main Component ──────────────────────────────────────────
 const SfuTest = (): JSX.Element => {
+  const isMobile = useMediaQuery('(max-width: 768px)'); // ✅ Naya
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
   
