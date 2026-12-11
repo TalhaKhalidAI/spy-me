@@ -35,6 +35,7 @@ import { WebSocketClient } from '@/utils/websocket';
 import { Device } from 'mediasoup-client';
 import { ToastMsgs } from '@/api/toastUtils';
 import { useAuthStore, refreshUserSession } from '@/store/authStore';
+import { InviteLinkModal } from './components/InviteLinkModal';
 
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import { Icon } from 'leaflet';
@@ -56,6 +57,7 @@ const customIcon = new Icon({
   tooltipAnchor: [16, -28],
   shadowSize: [41, 41]
 });
+ 
 
 interface NodeStreamRow extends Record<string, unknown> {
   id: string;
@@ -353,10 +355,10 @@ const VideoModal = ({
 
 // ─── Main Component ──────────────────────────────────────────
 const SfuTest = (): JSX.Element => {
-  const isMobile = useMediaQuery('(max-width: 768px)'); // ✅ Naya
+  const isMobile = useMediaQuery('(max-width: 768px)');
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
-  
+
   // ─── State ──────────────────────────────────────────────────
   const [selectedRows, setSelectedRows] = useState<any[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -380,6 +382,9 @@ const SfuTest = (): JSX.Element => {
   const [newProfileFirstName, setNewProfileFirstName] = useState('');
   const [newProfileLastName, setNewProfileLastName] = useState('');
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  // ─── ✅ NEW: QR Invite Modal state ──────────────────────────
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
 
   const updatePasswordMut = useUpdatePasswordMutation();
   const updateProfileMut = useUpdateProfileMutation();
@@ -434,8 +439,6 @@ const SfuTest = (): JSX.Element => {
   }, [user]);
 
   // ─── Auto-refresh permissions when the tab becomes visible ─
-  // This ensures that if admin assigns/revokes a permission mid-session,
-  // the normal user's UI updates the next time they switch back to this tab.
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -443,7 +446,6 @@ const SfuTest = (): JSX.Element => {
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    // Also refresh immediately on mount
     refreshUserSession();
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
@@ -587,7 +589,6 @@ const SfuTest = (): JSX.Element => {
       }
     }
 
-    // ─── Fallback to HTTP ────────────────────────────────────
     try {
       console.log('📡 Falling back to HTTP /api/v1/sfu/capabilities...');
       const response = await fetch('/api/v1/sfu/capabilities');
@@ -602,7 +603,6 @@ const SfuTest = (): JSX.Element => {
     return null;
   }, [wsConnected]);
 
-  // ─── Auto-get capabilities on connect ──────────────────────
   useEffect(() => {
     if (wsConnected) {
       getRtpCap();
@@ -855,17 +855,12 @@ const SfuTest = (): JSX.Element => {
           kind: consumerKind,
         });
 
-        // 1. Resume client-side mediasoup consumer
         await consumer.resume();
-
-        // 2. Resume server-side mediasoup consumer
         await ResumeConsumer(consumer.id);
 
-        // 3. Attach track to remoteStreams (combine audio + video per peer socketId)
         if (consumer.track) {
           consumer.track.onunmute = () => {
             console.log(`Track unmuted: ${consumer.track.kind}`);
-            // Trigger a shallow clone of the stream to force React to recognize a change and re-evaluate the ref
             setRemoteStreams((prev) => {
               const newMap = new Map(prev);
               const oldStream = newMap.get(peerSocketId);
@@ -883,7 +878,6 @@ const SfuTest = (): JSX.Element => {
             if (!stream) {
               stream = new MediaStream();
             }
-            // Remove existing track of same kind if replacing
             stream
               .getTracks()
               .filter((t) => t.kind === consumer.track.kind)
@@ -906,8 +900,6 @@ const SfuTest = (): JSX.Element => {
             kind: consumerKind,
           },
         ]);
-
-        // ToastMsgs.success(`📥 Connected to ${consumerKind} from ${peerSocketId.slice(0, 6)}...`);
       } catch (err: any) {
         console.error('❌ Failed to consume producer:', err);
         ToastMsgs.error(`❌ Failed to consume: ${err.message}`);
@@ -919,23 +911,19 @@ const SfuTest = (): JSX.Element => {
   // ─── Leave Call ────────────────────────────────────────────
   const leaveCall = useCallback(async () => {
     try {
-      // Unsubscribe all socket event listeners
       unsubListenersRef.current.forEach((unsub) => unsub());
       unsubListenersRef.current = [];
 
-      // Close all producers
       for (const p of producers) {
         await CloseProducer(p.id);
       }
       setProducers([]);
 
-      // Close all consumers
       for (const c of consumers) {
         await CloseConsumer(c.id);
       }
       setConsumers([]);
 
-      // Close transports
       if (recvTransport) {
         try {
           recvTransport.close();
@@ -943,7 +931,6 @@ const SfuTest = (): JSX.Element => {
         setRecvTransport(null);
       }
 
-      // Clear remote streams
       remoteStreams.forEach((stream) => {
         stream.getTracks().forEach((t) => t.stop());
       });
@@ -989,7 +976,6 @@ const SfuTest = (): JSX.Element => {
   const establishDevice = useCallback(
     async (targetRoomId?: string) => {
       try {
-        // ─── 0️⃣ CHECK WebSocket Connection ──────────────
         if (!wsClientRef.current) {
           ToastMsgs.error('❌ WebSocket client not initialized');
           return;
@@ -1002,23 +988,19 @@ const SfuTest = (): JSX.Element => {
 
         const activeRoomId = targetRoomId || selectedRoomId || 'talha-room';
 
-        // ─── 1️⃣ Get RTP Capabilities ──────────────────────
         const rcap = await getRtpCap();
         if (!rcap) {
           ToastMsgs.error('❌ Failed to get RTP capabilities');
           return;
         }
 
-        // ─── 2️⃣ Create & Load Device ──────────────────────
         const dev = new Device();
         await dev.load({ routerRtpCapabilities: rcap });
         setDevice(dev);
         ToastMsgs.success('✅ Device loaded successfully');
 
-        // ─── 3️⃣ Join Room ──────────────────────────────────
         await joinRoom(activeRoomId);
 
-        // ─── 4️⃣ Create RECV Transport ────────────────────────
         const recvTransportData = await wsClientRef.current.createRecvTransport(activeRoomId);
         if (!recvTransportData) {
           ToastMsgs.error('❌ Failed to create receive transport');
@@ -1034,7 +1016,6 @@ const SfuTest = (): JSX.Element => {
           iceServers: getIceServers()
         });
 
-        // ─── 5️⃣ Connect RECV Transport ──────────────────────
         recvTransportObj.on('connect', ({ dtlsParameters }, callback, errback) => {
           ConnectTransport(recvTransportObj.id, dtlsParameters)
             .then(() => {
@@ -1051,7 +1032,6 @@ const SfuTest = (): JSX.Element => {
 
         setRecvTransport(recvTransportObj);
 
-        // ─── 6️⃣ Consume Existing Producers In Room ────────
         try {
           console.log(`🔍 Fetching existing producers for room: ${activeRoomId}...`);
           const roomProducersData = await sfuApi.getRoomProducers(activeRoomId);
@@ -1078,7 +1058,6 @@ const SfuTest = (): JSX.Element => {
           console.warn('⚠️ Could not fetch existing room producers:', err);
         }
 
-        // ─── 7️⃣ Setup Socket Listeners ────────────────────
         unsubListenersRef.current.forEach((unsub) => unsub());
         unsubListenersRef.current = [];
 
@@ -1121,7 +1100,6 @@ const SfuTest = (): JSX.Element => {
 
         unsubListenersRef.current = [unsubNewProducer, unsubProducerClosed, unsubClientLeft, unsubLocationResult];
 
-        // ─── 8️⃣ Mark Call as Active & Open Modal ────────
         setIsCallActive(true);
         setIsVideoModalOpen(true);
         ToastMsgs.success(`📞 Connected to room: ${activeRoomId}`);
@@ -1144,7 +1122,6 @@ const SfuTest = (): JSX.Element => {
   );
 
   const MakeCall = useCallback(async (roomId: string) => {
-    // ─── Check WebSocket connection FIRST ──────────────
     if (!wsClientRef.current || !wsConnected) {
       ToastMsgs.error('❌ WebSocket not connected. Please connect first.');
       console.warn('⚠️ WebSocket not connected');
@@ -1156,7 +1133,6 @@ const SfuTest = (): JSX.Element => {
       return;
     }
 
-    // If already in a call with a different room, leave first
     if (isCallActive) {
       await leaveCall();
       if (wsClientRef.current) {
@@ -1181,7 +1157,6 @@ const SfuTest = (): JSX.Element => {
     setSelectedRows([]);
     setIsVideoModalOpen(false);
 
-    // Refresh WebSocket to completely clear server-side state (prevents transport limit errors)
     if (wsClientRef.current) {
       wsClientRef.current.disconnect();
       wsClientRef.current.connect();
@@ -1459,7 +1434,6 @@ const SfuTest = (): JSX.Element => {
 
   const triggerRemoteRefresh = useCallback(async (roomId: string, targetSocketId?: string) => {
     try {
-      // ✅ Step 1: Check WebSocket connection
       if (!wsConnected) {
         ToastMsgs.error("WebSocket not connected");
         return;
@@ -1470,19 +1444,16 @@ const SfuTest = (): JSX.Element => {
         return;
       }
 
-      // ✅ Step 2: Join the room first (ensures the server knows you are authorized)
       await wsClientRef.current.emitPromise('joinRoom', { roomId });
       console.log(`🏠 Admin joined room: ${roomId}`);
 
-      // ✅ Step 3: Send the refresh command to the backend
       const response = await wsClientRef.current.emitPromise('refreshPage', {
         roomId: roomId,
-        targetSocketId: targetSocketId, // Optional: only refresh a specific user
+        targetSocketId: targetSocketId,
         command: 'refresh',
         timestamp: new Date().toISOString(),
       });
 
-      // ✅ Step 4: Handle response from server
       console.log('✅ Refresh command sent:', response);
       ToastMsgs.success(`🔄 Remote refresh triggered for room: ${roomId}`);
 
@@ -1724,7 +1695,7 @@ const SfuTest = (): JSX.Element => {
             onChange={(e) => {
               if (e.target.value) {
                 assignPermission.mutate({ userId: row.id, permissionId: e.target.value });
-                e.target.value = ''; // Reset
+                e.target.value = '';
               }
             }}
             defaultValue=""
@@ -1800,7 +1771,7 @@ const SfuTest = (): JSX.Element => {
             onChange={(e) => {
               if (e.target.value) {
                 addGrantedRoom.mutate({ userId: row.id, roomId: e.target.value });
-                e.target.value = ''; // Reset
+                e.target.value = '';
               }
             }}
             defaultValue=""
@@ -1967,7 +1938,7 @@ const SfuTest = (): JSX.Element => {
             <p className="text-gray-400 text-sm font-medium tracking-wide">Advanced SFU Node & Client Management Protocol</p>
           </div>
 
-          <div className="flex items-center gap-4 bg-white/[0.02] border border-white/10 rounded-2xl px-5 py-3 backdrop-blur-md shadow-xl">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 sm:gap-4 bg-white/[0.02] border border-white/10 rounded-2xl px-3 sm:px-5 py-3 backdrop-blur-md shadow-xl w-full sm:w-auto">
             <div className="flex flex-col">
               <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-1">Live Socket</span>
               <div className="flex items-center gap-2">
@@ -1984,15 +1955,12 @@ const SfuTest = (): JSX.Element => {
               <>
                 <div className="w-px h-8 bg-white/10 mx-2"></div>
                 <div className="flex flex-col">
-                  <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-1">Client Invite</span>
+                  {/* ✅ MODIFIED: opens QR invite modal instead of copy */}
                   <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(`${window.location.origin}/client?token=${wsToken}`);
-                      ToastMsgs.success('Link copied to clipboard!');
-                    }}
-                    className="text-xs px-3 py-1 bg-indigo-500/20 text-indigo-400 hover:bg-indigo-500/30 rounded-lg transition-colors border border-indigo-500/30"
+                    onClick={() => setIsInviteModalOpen(true)}
+                    className="text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 bg-indigo-500/20 text-indigo-400 hover:bg-indigo-500/30 rounded-lg transition-colors border border-indigo-500/30 whitespace-nowrap font-bold"
                   >
-                    Copy Link
+                    Invite / QR
                   </button>
                 </div>
               </>
@@ -2006,9 +1974,9 @@ const SfuTest = (): JSX.Element => {
 
             <button
               onClick={() => setIsProfileModalOpen(true)}
-              className="flex items-center gap-2 text-xs px-3 py-2 bg-purple-500/10 hover:bg-purple-500/20 text-purple-400 hover:text-purple-300 rounded-xl transition-all border border-purple-500/20 font-bold uppercase tracking-wider"
+              className="flex items-center justify-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs px-2 sm:px-3 py-2 bg-purple-500/10 hover:bg-purple-500/20 text-purple-400 hover:text-purple-300 rounded-xl transition-all border border-purple-500/20 font-bold uppercase tracking-wider whitespace-nowrap"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
               Profile
             </button>
             <div className="w-px h-8 bg-white/10 mx-2"></div>
@@ -2026,9 +1994,9 @@ const SfuTest = (): JSX.Element => {
                 useAuthStore.getState().logout();
                 window.location.href = '/login';
               }}
-              className="flex items-center gap-2 text-xs px-3 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 rounded-xl transition-all border border-rose-500/20 font-bold uppercase tracking-wider"
+              className="flex items-center justify-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs px-2 sm:px-3 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 rounded-xl transition-all border border-rose-500/20 font-bold uppercase tracking-wider whitespace-nowrap"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
               Logout
             </button>
           </div>
@@ -2279,6 +2247,15 @@ const SfuTest = (): JSX.Element => {
         onReconnect={handleReconnect}
         onRemoteAction={sendRemoteAction}
         peerLocations={peerLocations}
+      />
+
+      {/* ─── ✅ NEW: Invite QR Modal ───────────────────────────── */}
+      <InviteLinkModal
+        isOpen={isInviteModalOpen}
+        onClose={() => setIsInviteModalOpen(false)}
+        roomId={selectedRoomId || 'main'}
+        token={wsToken}
+        baseUrl={window.location.origin}
       />
 
       {/* ─── Create Room Modal (Cyberpunk styled) ──────────────── */}
@@ -2988,7 +2965,6 @@ const SfuTest = (): JSX.Element => {
       `}</style>
     </div>
   );
-
 };
 
 export default SfuTest;
