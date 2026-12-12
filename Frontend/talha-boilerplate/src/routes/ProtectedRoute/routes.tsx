@@ -1,20 +1,21 @@
-import { lazy } from "react"
-import { hocComponentCookies } from "@/HOCS/authHocCookies"
-import { Navigate } from "react-router-dom"
+import { lazy } from "react";
+import { hocComponentCookies } from "@/HOCS/authHocCookies";
+import { Navigate } from "react-router-dom";
 
-const MainRoute = lazy(() => import("../../pages/SfuTest"))
-const ProtectedMainRoute = hocComponentCookies(MainRoute)
-const Wrtc = lazy(() => import("../../pages/TestRtc"))
-const WrtcP = hocComponentCookies(Wrtc)
-const LiveCallRoute = lazy(() => import("../../pages/LiveCall/index"))
-const Lcr = hocComponentCookies(LiveCallRoute)
-const WsTest2 = lazy(() => import("../../pages/RtcTest2/index"))
-const TpR2 = hocComponentCookies(WsTest2)
+const NotFound = lazy(() => import("../../pages/NotFound/index"));
+const ProtectedNotFound = hocComponentCookies(NotFound);
 
-const AdminUsersRoute = lazy(() => import("../../pages/AdminUsers/index"))
-const ProtectedAdminUsers = hocComponentCookies(AdminUsersRoute)
+const MainRoute = lazy(() => import("../../pages/SfuDashboard"));
+const ProtectedMainRoute = hocComponentCookies(MainRoute);
+
+const AdminUsersRoute = lazy(() => import("../../pages/AdminUsers/index"));
+const ProtectedAdminUsers = hocComponentCookies(AdminUsersRoute);
 
 export const routeSlice = [
+  {
+    path: "",
+    component: () => <Navigate to="/sfu/dashboard" replace />,
+  },
   {
     path: "dashboard",
     component: ProtectedMainRoute,
@@ -23,20 +24,8 @@ export const routeSlice = [
     path: "admin/users",
     component: ProtectedAdminUsers,
   },
-  {
-    path: "live",
-    component: Lcr,
-  },
-  {
-    path: "test2",
-    component: TpR2,
-  },
-  {
-    path: "",
-    component: () => <Navigate to="/sfu" replace />,
-  },
-  {
+{
     path: "*",
-    component: () => <Navigate to="/sfu" replace />,
-  }
-]
+    component: () => <Navigate to="/sfu" replace />, // or "/405" if you have a 405 route defined in HomeRoute/routes.tsx
+  },
+];

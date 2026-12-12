@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { sfuApi } from '../SfuTest/sfu.api';
+import { sfuApi } from '../SfuDashboard/sfu.api';
 import { WebSocketClient } from '../../utils/websocket';
 import { Device } from 'mediasoup-client';
 import { ToastMsgs } from '@/api/toastUtils';
@@ -30,7 +30,7 @@ const getIceServers = () => {
 
 interface Props { }
 
-const SfuTestPage = (_props: Props) => {
+const SfuClientDashboard = (_props: Props) => {
   // ─── State ──────────────────────────────────────────────────
   const [roomId, setRoomId] = useState<string>('');
   const [clientName, setClientName] = useState<string>('');
@@ -869,4 +869,4 @@ const SfuTestPage = (_props: Props) => {
 
 };
 
-export default SfuTestPage;
+export default SfuClientDashboard;

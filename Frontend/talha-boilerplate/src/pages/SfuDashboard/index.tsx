@@ -29,7 +29,7 @@ import {
   useAddGrantedRoom,
   useRemoveGrantedRoom
 } from './query';
-import { sfuApi } from './sfu.api';
+import { sfuApi } from '../SfuDashboard/sfu.api';
 import { createRoomSchema, type CreateRoomInput } from './schema';
 import { WebSocketClient } from '@/utils/websocket';
 import { Device } from 'mediasoup-client';
@@ -354,7 +354,7 @@ const VideoModal = ({
 };
 
 // ─── Main Component ──────────────────────────────────────────
-const SfuTest = (): JSX.Element => {
+const SfuDashboardMain = (): JSX.Element => {
   const isMobile = useMediaQuery('(max-width: 768px)');
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
@@ -2967,4 +2967,4 @@ const SfuTest = (): JSX.Element => {
   );
 };
 
-export default SfuTest;
+export default SfuDashboardMain;
