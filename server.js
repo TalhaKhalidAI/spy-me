@@ -36,8 +36,6 @@ process.on('unhandledRejection', (reason, promise) => {
 process.on('uncaughtException', (err) => {
     console.error('❗ Uncaught Exception:', err);
     logger.error('❗ Uncaught Exception', { err });
-    // Optionally exit after logging
-    // process.exit(1);
 });
 
 console.log("DEBUG: server.js express created");
@@ -130,9 +128,8 @@ app.use((req, res, next) => {
 
 // ─── Rate Limiting ───────────────────────────────────────────────────────────
 const limiter = rateLimit({
-    windowMs: env.RATE_LIMIT_WINDOW_MS || 60000, // 1 minute
-    max: env.RATE_LIMIT_MAX || 10000, // 10000 requests per minute
-
+    windowMs: env.RATE_LIMIT_WINDOW_MS || 60000,
+    max: env.RATE_LIMIT_MAX || 10000,
     standardHeaders: true,
     legacyHeaders: false,
     message: { status: 'fail', message: 'Too many requests, please try again later.' },
@@ -141,14 +138,13 @@ if (env.RATE_LIMIT_ENABLED) {
     app.use('/api', limiter);
 }
 
-
 // ─── Core Middleware ─────────────────────────────────────────────────────────
 app.use(helmet());
 let corsOptions = { credentials: true };
 if (env.CORS_ORIGIN && env.CORS_ORIGIN !== '*') {
     corsOptions.origin = env.CORS_ORIGIN.split(',').map(o => o.trim());
 } else {
-    corsOptions.origin = true; // Reflect request origin to allow credentials for any domain
+    corsOptions.origin = true;
 }
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '10kb' }));
@@ -236,20 +232,17 @@ io.use(async (socket, next) => {
             return next(new Error('Authentication error: Token required'));
         }
 
-        // Remove 'Bearer ' if passed in
         if (token.startsWith('Bearer ')) token = token.slice(7);
 
         const decoded = jwt.verify(token, env.JWT_SECRET);
 
-        // Ensure ONLY the permanent token can connect to WebSockets
         if (decoded.type !== 'permanent') {
             return next(new Error('Authentication error: Only permanent service tokens are allowed for WebSockets'));
         }
 
-        // Load the real user from the database
         const user = await prisma.user.findUnique({
             where: { id: decoded.sub },
-            include: { 
+            include: {
                 permissions: true,
                 rooms: true,
                 grantedRooms: true
@@ -279,12 +272,8 @@ const getAuthorizedRoomId = (data, socket) => {
     return roomId;
 };
 
-/**
- * Check that the connected user (non-admin) has a specific permission.
- * Admins always pass. Throws on failure — cannot be bypassed by frontend JS.
- */
 const socketRequirePermission = (socket, permissionName) => {
-    if (socket.user.role === 'ADMIN') return; // Admins always allowed
+    if (socket.user.role === 'ADMIN') return;
     const hasPermission = socket.user.permissions?.some(p => p.name === permissionName);
     if (!hasPermission) {
         throw new Error(`Forbidden: Missing permission '${permissionName}'`);
@@ -296,13 +285,132 @@ io.on('connection', (socket) => {
     const socketId = socket.id;
     console.log(`🔌 Client connected: ${socketId}`);
 
+    // ═══════════════════════════════════════════════════════════════════════
+    // ─── REMOTE DEVICE CONTROL (ADMIN ↔ PEER) ─────────────────────────────
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /**
+     * Admin → Server: "Please ask peer X for their device list"
+     * Server → Peer:   executeCommand { command: 'requestDeviceList', payload: { requesterId } }
+     */
+    socket.on('requestDeviceList', async (...args) => {
+        const callback = extractCallback(...args);
+        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+        try {
+            socketRequirePermission(socket, 'permission.peer.cam');
+            const roomId = getAuthorizedRoomId(data, socket);
+            const { targetSocketId } = data;
+
+            if (!targetSocketId) throw new Error('targetSocketId is required');
+
+            io.to(targetSocketId).emit('executeCommand', {
+                command: 'requestDeviceList',
+                payload: { requesterId: socket.id }
+            });
+            console.log(`📋 requestDeviceList: ${socket.id} → ${targetSocketId}`);
+
+            if (callback) callback({ success: true, roomId });
+        } catch (error) {
+            console.error(`❌ requestDeviceList error:`, error.message);
+            if (callback) callback({ error: error.message });
+        }
+    });
+
+    /**
+     * Peer → Server: "Here's my device list (targetId is the admin who asked)"
+     * Server → Admin: deviceListResult { targetId: <peer>, cameras, mics }
+     */
+    socket.on('deviceListResult', async (...args) => {
+        const callback = extractCallback(...args);
+        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+        try {
+            const { targetId, cameras, mics } = data;
+
+            if (!targetId) {
+                console.warn(`⚠️ deviceListResult from ${socket.id} has no targetId — dropping`);
+                if (callback) callback({ error: 'targetId is required' });
+                return;
+            }
+
+            io.to(targetId).emit('deviceListResult', {
+                targetId: socket.id,
+                cameras: cameras || [],
+                mics: mics || [],
+            });
+            console.log(`📋 deviceListResult: ${socket.id} → ${targetId} (${(cameras || []).length} cameras, ${(mics || []).length} mics)`);
+
+            if (callback) callback({ success: true });
+        } catch (error) {
+            console.error(`❌ deviceListResult error:`, error.message);
+            if (callback) callback({ error: error.message });
+        }
+    });
+
+    /**
+     * Admin → Server: "Tell peer X to switch to camera Y"
+     * Server → Peer:   executeCommand { command: 'switchCameraDevice', payload: { deviceId } }
+     */
+    socket.on('switchCameraDevice', async (...args) => {
+        const callback = extractCallback(...args);
+        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+        try {
+            socketRequirePermission(socket, 'permission.peer.cam');
+            const roomId = getAuthorizedRoomId(data, socket);
+            const { targetSocketId, deviceId } = data;
+
+            if (!targetSocketId) throw new Error('targetSocketId is required');
+            if (!deviceId) throw new Error('deviceId is required');
+
+            io.to(targetSocketId).emit('executeCommand', {
+                command: 'switchCameraDevice',
+                payload: { deviceId }
+            });
+            console.log(`🎥 switchCameraDevice: ${socket.id} → ${targetSocketId} (${deviceId})`);
+
+            if (callback) callback({ success: true, roomId });
+        } catch (error) {
+            console.error(`❌ switchCameraDevice error:`, error.message);
+            if (callback) callback({ error: error.message });
+        }
+    });
+
+    /**
+     * Admin → Server: "Tell peer X to switch to mic Y"
+     * Server → Peer:   executeCommand { command: 'switchMicDevice', payload: { deviceId } }
+     */
+    socket.on('switchMicDevice', async (...args) => {
+        const callback = extractCallback(...args);
+        const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
+        try {
+            socketRequirePermission(socket, 'permission.peer.mic');
+            const roomId = getAuthorizedRoomId(data, socket);
+            const { targetSocketId, deviceId } = data;
+
+            if (!targetSocketId) throw new Error('targetSocketId is required');
+            if (!deviceId) throw new Error('deviceId is required');
+
+            io.to(targetSocketId).emit('executeCommand', {
+                command: 'switchMicDevice',
+                payload: { deviceId }
+            });
+            console.log(`🎤 switchMicDevice: ${socket.id} → ${targetSocketId} (${deviceId})`);
+
+            if (callback) callback({ success: true, roomId });
+        } catch (error) {
+            console.error(`❌ switchMicDevice error:`, error.message);
+            if (callback) callback({ error: error.message });
+        }
+    });
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ─── SFU TRANSPORT / PRODUCER / CONSUMER ──────────────────────────────
+    // ═══════════════════════════════════════════════════════════════════════
+
     // ─── 1️⃣ getRouterRtpCapabilities ──────────────────────────
     socket.on('getRouterRtpCapabilities', async (...args) => {
         const callback = extractCallback(...args);
         try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+            if (!sfu.isReady()) throw new Error('SFU not ready');
 
             const caps = sfu.getRtpCapabilities();
 
@@ -312,7 +420,6 @@ io.on('connection', (socket) => {
                     headerExtensions: caps.headerExtensions || [],
                 });
             }
-
             console.log(`📡 RTP capabilities sent to ${socketId}`);
         } catch (error) {
             console.error(`❌ getRouterRtpCapabilities error:`, error.message);
@@ -325,9 +432,7 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+            if (!sfu.isReady()) throw new Error('SFU not ready');
 
             const roomId = getAuthorizedRoomId(data, socket);
             const result = await sfu.createSendTransport(socketId, roomId, {
@@ -346,7 +451,6 @@ io.on('connection', (socket) => {
                     sctpParameters: result.sctpParameters,
                 });
             }
-
             console.log(`🚀 Send transport created: ${result.id} for ${socketId} in room ${roomId}`);
         } catch (error) {
             console.error(`❌ createSendTransport error:`, error.message);
@@ -359,9 +463,7 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+            if (!sfu.isReady()) throw new Error('SFU not ready');
 
             const roomId = getAuthorizedRoomId(data, socket);
             const result = await sfu.createRecvTransport(socketId, roomId, {
@@ -380,7 +482,6 @@ io.on('connection', (socket) => {
                     sctpParameters: result.sctpParameters,
                 });
             }
-
             console.log(`📥 Receive transport created: ${result.id} for ${socketId} in room ${roomId}`);
         } catch (error) {
             console.error(`❌ createRecvTransport error:`, error.message);
@@ -393,18 +494,11 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+            if (!sfu.isReady()) throw new Error('SFU not ready');
 
             const { transportId, dtlsParameters } = data;
-
-            if (!transportId) {
-                throw new Error('transportId is required');
-            }
-            if (!dtlsParameters) {
-                throw new Error('dtlsParameters is required');
-            }
+            if (!transportId) throw new Error('transportId is required');
+            if (!dtlsParameters) throw new Error('dtlsParameters is required');
 
             await sfu.connectTransport(transportId, dtlsParameters);
 
@@ -421,9 +515,7 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+            if (!sfu.isReady()) throw new Error('SFU not ready');
 
             const {
                 transportId,
@@ -433,15 +525,9 @@ io.on('connection', (socket) => {
                 roomId = getAuthorizedRoomId(data, socket)
             } = data;
 
-            if (!transportId) {
-                throw new Error('transportId is required');
-            }
-            if (!kind) {
-                throw new Error('kind is required');
-            }
-            if (!rtpParameters) {
-                throw new Error('rtpParameters is required');
-            }
+            if (!transportId) throw new Error('transportId is required');
+            if (!kind) throw new Error('kind is required');
+            if (!rtpParameters) throw new Error('rtpParameters is required');
 
             const producer = await sfu.createProducer({
                 transportId,
@@ -456,7 +542,6 @@ io.on('connection', (socket) => {
                 }
             });
 
-            // Notify other clients in the room
             socket.to(roomId).emit('newProducer', {
                 producerId: producer.id,
                 socketId: socketId,
@@ -465,12 +550,7 @@ io.on('connection', (socket) => {
                 clientName: socket.clientName || socket.user?.username || 'Unknown',
             });
 
-            if (callback) {
-                callback({
-                    producerId: producer.id,
-                });
-            }
-
+            if (callback) callback({ producerId: producer.id });
             console.log(`📹 Producer created: ${producer.id} (${kind}) for ${socketId}`);
         } catch (error) {
             console.error(`❌ produce error:`, error.message);
@@ -483,9 +563,7 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            if (!sfu.isReady()) {
-                throw new Error('SFU not ready');
-            }
+            if (!sfu.isReady()) throw new Error('SFU not ready');
 
             const {
                 transportId,
@@ -494,15 +572,9 @@ io.on('connection', (socket) => {
                 roomId = getAuthorizedRoomId(data, socket)
             } = data;
 
-            if (!transportId) {
-                throw new Error('transportId is required');
-            }
-            if (!producerId) {
-                throw new Error('producerId is required');
-            }
-            if (!rtpCapabilities) {
-                throw new Error('rtpCapabilities is required');
-            }
+            if (!transportId) throw new Error('transportId is required');
+            if (!producerId) throw new Error('producerId is required');
+            if (!rtpCapabilities) throw new Error('rtpCapabilities is required');
 
             const consumer = await sfu.createConsumer({
                 transportId,
@@ -529,7 +601,6 @@ io.on('connection', (socket) => {
                     producerId: consumer.producerId,
                 });
             }
-
             console.log(`📥 Consumer created: ${consumer.id} for ${socketId}`);
         } catch (error) {
             console.error(`❌ consume error:`, error.message);
@@ -542,7 +613,6 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            // Ownership: only own producers or ADMIN
             const producer = sfu.producerManager?.getProducer(data.producerId);
             if (producer && socket.user.role !== 'ADMIN' && producer.appData?.socketId !== socket.id) {
                 throw new Error('Forbidden: Cannot pause another peer\'s producer');
@@ -561,7 +631,6 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            // Ownership: only own producers or ADMIN
             const producer = sfu.producerManager?.getProducer(data.producerId);
             if (producer && socket.user.role !== 'ADMIN' && producer.appData?.socketId !== socket.id) {
                 throw new Error('Forbidden: Cannot resume another peer\'s producer');
@@ -596,7 +665,6 @@ io.on('connection', (socket) => {
         try {
             await sfu.resumeConsumer(data.consumerId);
 
-            // ✅ Fetch the real consumer, then request keyframe
             const consumer = sfu.consumerManager.getConsumer(data.consumerId);
             if (consumer && consumer.kind === 'video') {
                 await consumer.requestKeyFrame();
@@ -615,7 +683,6 @@ io.on('connection', (socket) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
         try {
-            // Ownership: only own producers or ADMIN
             const producer = sfu.producerManager?.getProducer(data.producerId);
             if (producer && socket.user.role !== 'ADMIN' && producer.appData?.socketId !== socket.id) {
                 throw new Error('Forbidden: Cannot close another peer\'s producer');
@@ -654,49 +721,37 @@ io.on('connection', (socket) => {
             const roomId = getAuthorizedRoomId(data, socket);
             const { clientName } = data;
 
-            if (clientName) {
-                socket.clientName = clientName;
-            }
+            if (clientName) socket.clientName = clientName;
 
-            // 1. Verify the room actually exists in the Prisma Database
-            const dbRoom = await prisma.room.findUnique({
-                where: { roomId }
-            });
+            const dbRoom = await prisma.room.findUnique({ where: { roomId } });
             if (!dbRoom) {
                 throw new Error('Invalid Room: This room does not exist in the database');
             }
 
-            // 2. Check if the Mediasoup Router exists in memory
             let router = sfu.routerManager?.getRouter(roomId);
-
-            // 3. If the server rebooted (wiping memory) but the DB room is valid, recreate the Mediasoup router!
             if (!router) {
                 console.log(`⚠️ Router missing for DB room ${roomId}. Re-creating in Mediasoup...`);
                 router = await sfu.routerManager.createRouter(roomId);
             }
 
-            // Leave previous room
             if (socket.roomId) {
                 socket.leave(socket.roomId);
             }
 
-            // Join new room
             socket.join(roomId);
             socket.roomId = roomId;
 
-            // ✅ Send callback
-            if (callback) {
-                callback({ success: true, roomId });
-            }
-
+            if (callback) callback({ success: true, roomId });
             console.log(`🏠 ${socketId} joined room: ${roomId}`);
         } catch (error) {
             console.error(`❌ joinRoom error:`, error.message);
-            if (callback) {
-                callback({ error: error.message });
-            }
+            if (callback) callback({ error: error.message });
         }
     });
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ─── REMOTE ACTIONS: refresh / kick / location / toggle ────────────────
+    // ═══════════════════════════════════════════════════════════════════════
 
     socket.on('refreshPage', async (...args) => {
         const callback = extractCallback(...args);
@@ -706,45 +761,33 @@ io.on('connection', (socket) => {
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
-            if (!roomId) {
-                throw new Error('roomId is required');
-            }
+            if (!roomId) throw new Error('roomId is required');
 
-            // 1. If you provided a specific target client, send the command ONLY to them
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', { command: 'refresh' });
+                io.to(targetSocketId).emit('executeCommand', { command: 'refresh' });
                 console.log(`🔄 Sent refresh command to specific client: ${targetSocketId}`);
-            }
-            // 2. Otherwise, broadcast the command to EVERYONE in the room
-            else {
+            } else {
                 socket.to(roomId).emit('executeCommand', { command: 'refresh' });
                 console.log(`🔄 Broadcasted refresh command to room: ${roomId}`);
             }
 
-            // ✅ Acknowledge success back to the Admin dashboard
-            if (callback) {
-                callback({ success: true, roomId });
-            }
-
+            if (callback) callback({ success: true, roomId });
         } catch (error) {
             console.error(`❌ refreshPage error:`, error.message);
-            if (callback) {
-                callback({ error: error.message });
-            }
+            if (callback) callback({ error: error.message });
         }
     });
 
     socket.on('closeTab', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.kick');
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', { command: 'closeTab' });
+                io.to(targetSocketId).emit('executeCommand', { command: 'closeTab' });
                 console.log(`🚪 Sent close tab to specific client: ${targetSocketId}`);
             } else {
                 socket.to(roomId).emit('executeCommand', { command: 'closeTab' });
@@ -762,20 +805,19 @@ io.on('connection', (socket) => {
     socket.on('requestLocation', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.location');
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', { 
-                    command: 'getLocation', 
-                    payload: { requesterId: socket.id } 
+                io.to(targetSocketId).emit('executeCommand', {
+                    command: 'getLocation',
+                    payload: { requesterId: socket.id }
                 });
                 console.log(`📍 Requested location from specific client: ${targetSocketId}`);
             } else {
-                socket.to(roomId).emit('executeCommand', { 
+                socket.to(roomId).emit('executeCommand', {
                     command: 'getLocation',
                     payload: { requesterId: socket.id }
                 });
@@ -792,11 +834,10 @@ io.on('connection', (socket) => {
     socket.on('submitLocation', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             const { requesterId, location } = data;
             if (requesterId && location) {
-                socket.to(requesterId).emit('locationResult', {
+                io.to(requesterId).emit('locationResult', {
                     targetId: socket.id,
                     location
                 });
@@ -813,7 +854,6 @@ io.on('connection', (socket) => {
     socket.on('toggleCamera', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.cam');
             const roomId = getAuthorizedRoomId(data, socket);
@@ -825,7 +865,7 @@ io.on('connection', (socket) => {
             };
 
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', command);
+                io.to(targetSocketId).emit('executeCommand', command);
                 console.log(`📷 Sent toggle camera to specific client: ${targetSocketId} (${enabled ? 'ON' : 'OFF'})`);
             } else {
                 socket.to(roomId).emit('executeCommand', command);
@@ -843,7 +883,6 @@ io.on('connection', (socket) => {
     socket.on('toggleMic', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.mic');
             const roomId = getAuthorizedRoomId(data, socket);
@@ -855,7 +894,7 @@ io.on('connection', (socket) => {
             };
 
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', command);
+                io.to(targetSocketId).emit('executeCommand', command);
                 console.log(`🎤 Sent toggle mic to specific client: ${targetSocketId} (${enabled ? 'ON' : 'OFF'})`);
             } else {
                 socket.to(roomId).emit('executeCommand', command);
@@ -873,23 +912,17 @@ io.on('connection', (socket) => {
     socket.on('muteAudio', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.mic');
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
+            const cmd = { command: 'muteAudio', payload: { muted: true } };
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', {
-                    command: 'muteAudio',
-                    payload: { muted: true }
-                });
+                io.to(targetSocketId).emit('executeCommand', cmd);
                 console.log(`🔇 Sent mute audio to specific client: ${targetSocketId}`);
             } else {
-                socket.to(roomId).emit('executeCommand', {
-                    command: 'muteAudio',
-                    payload: { muted: true }
-                });
+                socket.to(roomId).emit('executeCommand', cmd);
                 console.log(`🔇 Broadcasted mute audio to room: ${roomId}`);
             }
 
@@ -904,32 +937,24 @@ io.on('connection', (socket) => {
     socket.on('unmuteAudio', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.mic');
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
+            const cmd = { command: 'unmuteAudio', payload: { muted: false } };
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', {
-                    command: 'unmuteAudio',
-                    payload: { muted: false }
-                });
+                io.to(targetSocketId).emit('executeCommand', cmd);
                 console.log(`🔊 Sent unmute audio to specific client: ${targetSocketId}`);
             } else {
-                socket.to(roomId).emit('executeCommand', {
-                    command: 'unmuteAudio',
-                    payload: { muted: false }
-                });
+                socket.to(roomId).emit('executeCommand', cmd);
                 console.log(`🔊 Broadcasted unmute audio to room: ${roomId}`);
             }
 
             if (callback) callback({ success: true, roomId });
         } catch (error) {
             console.error(`❌ unmuteAudio error:`, error.message);
-            if (callback) {
-                callback({ error: error.message });
-            }
+            if (callback) callback({ error: error.message });
         }
     });
 
@@ -937,32 +962,24 @@ io.on('connection', (socket) => {
     socket.on('stopVideo', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.cam');
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
+            const cmd = { command: 'stopVideo', payload: { videoEnabled: false } };
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', {
-                    command: 'stopVideo',
-                    payload: { videoEnabled: false }
-                });
+                io.to(targetSocketId).emit('executeCommand', cmd);
                 console.log(`📹 Sent stop video to specific client: ${targetSocketId}`);
             } else {
-                socket.to(roomId).emit('executeCommand', {
-                    command: 'stopVideo',
-                    payload: { videoEnabled: false }
-                });
+                socket.to(roomId).emit('executeCommand', cmd);
                 console.log(`📹 Broadcasted stop video to room: ${roomId}`);
             }
 
             if (callback) callback({ success: true, roomId });
         } catch (error) {
             console.error(`❌ stopVideo error:`, error.message);
-            if (callback) {
-                callback({ error: error.message });
-            }
+            if (callback) callback({ error: error.message });
         }
     });
 
@@ -970,23 +987,17 @@ io.on('connection', (socket) => {
     socket.on('startVideo', async (...args) => {
         const callback = extractCallback(...args);
         const data = typeof args[0] === 'object' && args[0] !== null ? args[0] : {};
-
         try {
             socketRequirePermission(socket, 'permission.peer.cam');
             const roomId = getAuthorizedRoomId(data, socket);
             const { targetSocketId } = data;
 
+            const cmd = { command: 'startVideo', payload: { videoEnabled: true } };
             if (targetSocketId) {
-                socket.to(targetSocketId).emit('executeCommand', {
-                    command: 'startVideo',
-                    payload: { videoEnabled: true }
-                });
+                io.to(targetSocketId).emit('executeCommand', cmd);
                 console.log(`📹 Sent start video to specific client: ${targetSocketId}`);
             } else {
-                socket.to(roomId).emit('executeCommand', {
-                    command: 'startVideo',
-                    payload: { videoEnabled: true }
-                });
+                socket.to(roomId).emit('executeCommand', cmd);
                 console.log(`📹 Broadcasted start video to room: ${roomId}`);
             }
 
@@ -1001,10 +1012,8 @@ io.on('connection', (socket) => {
     socket.on('disconnect', async () => {
         console.log(`🔌 Client disconnected: ${socketId}`);
 
-        // Clean up all resources for this peer
         await sfu.cleanupPeer(socketId);
 
-        // Notify others in the room
         if (socket.roomId) {
             socket.to(socket.roomId).emit('clientLeft', {
                 socketId: socketId,
@@ -1018,7 +1027,6 @@ io.on('connection', (socket) => {
 const start = async () => {
     console.log("DEBUG: start() function execution began!");
     try {
-        // ✅ Initialize SFU first
         await sfu.initialize({
             listenIp: env.LISTEN_IP,
             announcedIp: env.ANNOUNCED_IP,
@@ -1027,7 +1035,6 @@ const start = async () => {
 
         const isHttpsServer = server instanceof https.Server;
         const protocol = isHttpsServer ? 'https' : 'http';
-        console.log('🔧 Debug: About to call server.listen with PORT', PORT, 'and IP', env.LISTEN_IP || '0.0.0.0');
         const wsProtocol = isHttpsServer ? 'wss' : 'ws';
 
         server.listen(PORT, env.LISTEN_IP || '0.0.0.0', () => {

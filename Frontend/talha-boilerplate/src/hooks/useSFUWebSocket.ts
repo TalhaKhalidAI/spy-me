@@ -24,6 +24,10 @@ export interface SFUWebSocketState {
   producers: WSProducer[];
   consumers: any[];
   isReady: boolean;
+  // ✅ NEW
+  localStream: MediaStream | null;
+  activeCameraId: string | null;
+  activeMicId: string | null;
 }
 
 export interface SFUWebSocketActions {
@@ -51,6 +55,12 @@ export interface SFUWebSocketActions {
   resumeConsumer: (consumerId: string) => Promise<void>;
   closeProducer: (producerId: string) => Promise<void>;
   closeConsumer: (consumerId: string) => Promise<void>;
+  // ✅ NEW — device control
+  startLocalMedia: (opts?: { cameraId?: string; micId?: string }) => Promise<MediaStream>;
+  switchCamera: (deviceId: string) => Promise<void>;
+  switchMic: (deviceId: string) => Promise<void>;
+  stopCamera: () => Promise<void>;
+  stopMic: () => Promise<void>;
 }
 
 export function useSFUWebSocket(
@@ -66,6 +76,10 @@ export function useSFUWebSocket(
     producers: [],
     consumers: [],
     isReady: false,
+    // ✅ NEW
+    localStream: null,
+    activeCameraId: null,
+    activeMicId: null,
   });
 
   const deviceRef = useRef<Device | null>(null);
@@ -74,6 +88,11 @@ export function useSFUWebSocket(
   const clientRef = useRef<WebSocketClient | null>(null);
   const producersRef = useRef<WSProducer[]>([]);
   const consumersRef = useRef<any[]>([]);
+
+  // ✅ NEW — local mediasoup-client Producer objects (not server WSProducer records)
+  const videoProducerRef = useRef<any>(null); // mediasoup-client Producer
+  const audioProducerRef = useRef<any>(null); // mediasoup-client Producer
+  const localStreamRef = useRef<MediaStream | null>(null);
 
   // ─── Update State Helpers ──────────────────────────────────
 
@@ -94,8 +113,6 @@ export function useSFUWebSocket(
 
     clientRef.current = client;
 
-    // ─── Connection Events ──────────────────────────────────
-
     const unsubConnect = client.on('connect', () => {
       updateState({
         isConnected: true,
@@ -110,8 +127,6 @@ export function useSFUWebSocket(
         isReady: false,
       });
     });
-
-    // ─── SFU Events ──────────────────────────────────────────
 
     const unsubNewProducer = client.on('newProducer', (data: WSProducer) => {
       producersRef.current = [...producersRef.current, data];
@@ -129,7 +144,6 @@ export function useSFUWebSocket(
     );
 
     const unsubClientLeft = client.on('clientLeft', (data: WSClientLeft) => {
-      // Remove all producers from this client
       producersRef.current = producersRef.current.filter(
         p => p.socketId !== data.socketId
       );
@@ -160,21 +174,23 @@ export function useSFUWebSocket(
       unsubTransportError();
       client.destroy();
       clientRef.current = null;
+
+      // ✅ NEW — cleanup local media on unmount
+      localStreamRef.current?.getTracks().forEach(t => t.stop());
+      localStreamRef.current = null;
+      videoProducerRef.current = null;
+      audioProducerRef.current = null;
     };
   }, [config.url, updateState]);
 
   // ─── Actions ──────────────────────────────────────────────
 
   const connect = useCallback(() => {
-    if (clientRef.current) {
-      clientRef.current.connect();
-    }
+    if (clientRef.current) clientRef.current.connect();
   }, []);
 
   const disconnect = useCallback(() => {
-    if (clientRef.current) {
-      clientRef.current.disconnect();
-    }
+    if (clientRef.current) clientRef.current.disconnect();
   }, []);
 
   const initDevice = useCallback(
@@ -189,12 +205,8 @@ export function useSFUWebSocket(
   );
 
   const createSendTransport = useCallback(async () => {
-    if (!clientRef.current) {
-      throw new Error('WebSocket not connected');
-    }
-    if (!deviceRef.current) {
-      throw new Error('Device not initialized');
-    }
+    if (!clientRef.current) throw new Error('WebSocket not connected');
+    if (!deviceRef.current) throw new Error('Device not initialized');
 
     const data = await clientRef.current.createSendTransport();
 
@@ -216,13 +228,14 @@ export function useSFUWebSocket(
       callback();
     });
 
-    transport.on('produce', async ({ kind, rtpParameters }, callback) => {
+    // ✅ UPDATED — source ab kind ke hisaab se bhejo (pehle hardcoded 'camera' tha)
+    transport.on('produce', async ({ kind, rtpParameters, appData }, callback) => {
       try {
         const result = await clientRef.current!.produce({
           transportId: transport.id,
           kind,
           rtpParameters,
-          source: 'camera',
+          source: appData?.source || (kind === 'video' ? 'camera' : 'mic'),
         });
         callback({ id: result.producerId });
       } catch (error) {
@@ -237,12 +250,8 @@ export function useSFUWebSocket(
   }, [updateState]);
 
   const createRecvTransport = useCallback(async () => {
-    if (!clientRef.current) {
-      throw new Error('WebSocket not connected');
-    }
-    if (!deviceRef.current) {
-      throw new Error('Device not initialized');
-    }
+    if (!clientRef.current) throw new Error('WebSocket not connected');
+    if (!deviceRef.current) throw new Error('Device not initialized');
 
     const data = await clientRef.current.createRecvTransport();
 
@@ -272,9 +281,7 @@ export function useSFUWebSocket(
 
   const connectTransport = useCallback(
     async (transportId: string, dtlsParameters: any) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
+      if (!clientRef.current) throw new Error('WebSocket not connected');
       await clientRef.current.connectTransport(transportId, dtlsParameters);
     },
     []
@@ -287,9 +294,7 @@ export function useSFUWebSocket(
       rtpParameters: any;
       source?: string;
     }) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
+      if (!clientRef.current) throw new Error('WebSocket not connected');
       return clientRef.current.produce(params);
     },
     []
@@ -302,19 +307,13 @@ export function useSFUWebSocket(
       rtpCapabilities: any;
       roomId?: string;
     }) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
+      if (!clientRef.current) throw new Error('WebSocket not connected');
       const result = await clientRef.current.consume({
         ...params,
         socketId: clientRef.current.id,
       });
 
-      // Store consumer
-      const consumer = {
-        ...result,
-        socketId: params.producerId,
-      };
+      const consumer = { ...result, socketId: params.producerId };
       consumersRef.current = [...consumersRef.current, consumer];
       updateState({ consumers: consumersRef.current });
 
@@ -323,55 +322,31 @@ export function useSFUWebSocket(
     [updateState]
   );
 
-  const pauseProducer = useCallback(
-    async (producerId: string) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
-      await clientRef.current.pauseProducer(producerId);
-    },
-    []
-  );
+  const pauseProducer = useCallback(async (producerId: string) => {
+    if (!clientRef.current) throw new Error('WebSocket not connected');
+    await clientRef.current.pauseProducer(producerId);
+  }, []);
 
-  const resumeProducer = useCallback(
-    async (producerId: string) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
-      await clientRef.current.resumeProducer(producerId);
-    },
-    []
-  );
+  const resumeProducer = useCallback(async (producerId: string) => {
+    if (!clientRef.current) throw new Error('WebSocket not connected');
+    await clientRef.current.resumeProducer(producerId);
+  }, []);
 
-  const pauseConsumer = useCallback(
-    async (consumerId: string) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
-      await clientRef.current.pauseConsumer(consumerId);
-    },
-    []
-  );
+  const pauseConsumer = useCallback(async (consumerId: string) => {
+    if (!clientRef.current) throw new Error('WebSocket not connected');
+    await clientRef.current.pauseConsumer(consumerId);
+  }, []);
 
-  const resumeConsumer = useCallback(
-    async (consumerId: string) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
-      await clientRef.current.resumeConsumer(consumerId);
-    },
-    []
-  );
+  const resumeConsumer = useCallback(async (consumerId: string) => {
+    if (!clientRef.current) throw new Error('WebSocket not connected');
+    await clientRef.current.resumeConsumer(consumerId);
+  }, []);
 
   const closeProducer = useCallback(
     async (producerId: string) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
+      if (!clientRef.current) throw new Error('WebSocket not connected');
       await clientRef.current.closeProducer(producerId);
-      producersRef.current = producersRef.current.filter(
-        p => p.producerId !== producerId
-      );
+      producersRef.current = producersRef.current.filter(p => p.producerId !== producerId);
       updateState({ producers: producersRef.current });
     },
     [updateState]
@@ -379,17 +354,166 @@ export function useSFUWebSocket(
 
   const closeConsumer = useCallback(
     async (consumerId: string) => {
-      if (!clientRef.current) {
-        throw new Error('WebSocket not connected');
-      }
+      if (!clientRef.current) throw new Error('WebSocket not connected');
       await clientRef.current.closeConsumer(consumerId);
-      consumersRef.current = consumersRef.current.filter(
-        c => c.id !== consumerId
-      );
+      consumersRef.current = consumersRef.current.filter(c => c.id !== consumerId);
       updateState({ consumers: consumersRef.current });
     },
     [updateState]
   );
+
+  // ══════════════════════════════════════════════════════════
+  // ✅ NEW — Local device control (camera / mic)
+  // ══════════════════════════════════════════════════════════
+
+  /**
+   * Capture local camera+mic (ya jo diya ho) aur mediasoup transport se produce karo.
+   * Isko tumhari call-start flow me ek hi baar call karo (jahan pehle getUserMedia karte thay).
+   */
+  const startLocalMedia = useCallback(
+    async (opts?: { cameraId?: string; micId?: string }): Promise<MediaStream> => {
+      if (!sendTransportRef.current) {
+        throw new Error('Send transport not ready — createSendTransport() pehle call karo');
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: opts?.cameraId ? { deviceId: { exact: opts.cameraId } } : true,
+        audio: opts?.micId ? { deviceId: { exact: opts.micId } } : true,
+      });
+
+      localStreamRef.current = stream;
+
+      const videoTrack = stream.getVideoTracks()[0];
+      const audioTrack = stream.getAudioTracks()[0];
+
+      if (videoTrack) {
+        videoProducerRef.current = await sendTransportRef.current.produce({
+          track: videoTrack,
+          appData: { source: 'camera' },
+        });
+      }
+      if (audioTrack) {
+        audioProducerRef.current = await sendTransportRef.current.produce({
+          track: audioTrack,
+          appData: { source: 'mic' },
+        });
+      }
+
+      updateState({
+        localStream: stream,
+        activeCameraId: videoTrack?.getSettings().deviceId || null,
+        activeMicId: audioTrack?.getSettings().deviceId || null,
+      });
+
+      return stream;
+    },
+    [updateState]
+  );
+
+  /**
+   * Camera device badlo. Agar pehle se producer hai to replaceTrack (server ko pata nahi chalta,
+   * koi naya signaling round-trip nahi hota). Agar producer nahi tha, naya produce karo.
+   */
+  const switchCamera = useCallback(
+    async (deviceId: string) => {
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: deviceId } },
+      });
+      const newTrack = newStream.getVideoTracks()[0];
+
+      if (videoProducerRef.current && !videoProducerRef.current.closed) {
+        await videoProducerRef.current.replaceTrack({ track: newTrack });
+      } else if (sendTransportRef.current) {
+        videoProducerRef.current = await sendTransportRef.current.produce({
+          track: newTrack,
+          appData: { source: 'camera' },
+        });
+      }
+
+      // purana camera track release karo (hardware free karne ke liye)
+      const oldTrack = localStreamRef.current?.getVideoTracks()[0];
+      oldTrack?.stop();
+
+      if (localStreamRef.current) {
+        if (oldTrack) localStreamRef.current.removeTrack(oldTrack);
+        localStreamRef.current.addTrack(newTrack);
+      } else {
+        localStreamRef.current = newStream;
+      }
+
+      updateState({
+        localStream: localStreamRef.current,
+        activeCameraId: deviceId,
+      });
+    },
+    [updateState]
+  );
+
+  /** Mic device badlo — same pattern jaisa switchCamera. */
+  const switchMic = useCallback(
+    async (deviceId: string) => {
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        audio: { deviceId: { exact: deviceId } },
+      });
+      const newTrack = newStream.getAudioTracks()[0];
+
+      if (audioProducerRef.current && !audioProducerRef.current.closed) {
+        await audioProducerRef.current.replaceTrack({ track: newTrack });
+      } else if (sendTransportRef.current) {
+        audioProducerRef.current = await sendTransportRef.current.produce({
+          track: newTrack,
+          appData: { source: 'mic' },
+        });
+      }
+
+      const oldTrack = localStreamRef.current?.getAudioTracks()[0];
+      oldTrack?.stop();
+
+      if (localStreamRef.current) {
+        if (oldTrack) localStreamRef.current.removeTrack(oldTrack);
+        localStreamRef.current.addTrack(newTrack);
+      } else {
+        localStreamRef.current = newStream;
+      }
+
+      updateState({
+        localStream: localStreamRef.current,
+        activeMicId: deviceId,
+      });
+    },
+    [updateState]
+  );
+
+  /** Camera band karo — producer close + track stop (video off). */
+  const stopCamera = useCallback(async () => {
+    if (videoProducerRef.current && !videoProducerRef.current.closed) {
+      videoProducerRef.current.close();
+      // Server ko bhi batao taake uska ProducerManager entry clean ho
+      if (videoProducerRef.current.id) {
+        await closeProducer(videoProducerRef.current.id).catch(() => {});
+      }
+      videoProducerRef.current = null;
+    }
+    const track = localStreamRef.current?.getVideoTracks()[0];
+    track?.stop();
+    if (track && localStreamRef.current) localStreamRef.current.removeTrack(track);
+    updateState({ localStream: localStreamRef.current, activeCameraId: null });
+  }, [closeProducer, updateState]);
+
+  /** Mic band karo. */
+  const stopMic = useCallback(async () => {
+    if (audioProducerRef.current && !audioProducerRef.current.closed) {
+      audioProducerRef.current.close();
+      if (audioProducerRef.current.id) {
+        await closeProducer(audioProducerRef.current.id).catch(() => {});
+      }
+      audioProducerRef.current = null;
+    }
+    const track = localStreamRef.current?.getAudioTracks()[0];
+    track?.stop();
+    if (track && localStreamRef.current) localStreamRef.current.removeTrack(track);
+    updateState({ localStream: localStreamRef.current, activeMicId: null });
+  }, [closeProducer, updateState]);
 
   const actions: SFUWebSocketActions = {
     connect,
@@ -406,6 +530,12 @@ export function useSFUWebSocket(
     resumeConsumer,
     closeProducer,
     closeConsumer,
+    // ✅ NEW
+    startLocalMedia,
+    switchCamera,
+    switchMic,
+    stopCamera,
+    stopMic,
   };
 
   return [state, actions];

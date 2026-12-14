@@ -5,41 +5,28 @@ import { Device } from 'mediasoup-client';
 import { ToastMsgs } from '@/api/toastUtils';
 import { useAuthStore } from '../../store/authStore';
 
-const parseJwt = (token: string) => {
-  try {
-    return JSON.parse(atob(token.split('.')[1]));
-  } catch (e) {
-    return null;
-  }
-};
+const parseJwt = (token: string) => { try { return JSON.parse(atob(token.split('.')[1])); } catch (e) { return null; } };
 
 const getIceServers = () => {
-  try {
-    if (import.meta.env.VITE_ICE_SERVERS) {
-      return JSON.parse(import.meta.env.VITE_ICE_SERVERS);
-    }
-  } catch (e) {
-    console.error('Failed to parse VITE_ICE_SERVERS env variable', e);
-  }
-  return [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' }
-  ];
+  try { if (import.meta.env.VITE_ICE_SERVERS) return JSON.parse(import.meta.env.VITE_ICE_SERVERS); } catch (e) { }
+  return [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, { urls: 'stun:stun2.l.google.com:19302' }];
 };
 
-interface Props { }
+const detectMobileOrTablet = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /Android|iPhone|iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+};
+
+interface Props {}
 
 const SfuClientDashboard = (_props: Props) => {
-  // ─── State ──────────────────────────────────────────────────
   const [roomId, setRoomId] = useState<string>('');
   const [clientName, setClientName] = useState<string>('');
   const [authError, setAuthError] = useState<string | null>(null);
-  // Token metadata extracted from the JWT (roomId scope, role, etc.)
   const [tokenMeta, setTokenMeta] = useState<{ roomId?: string; role?: string; sub?: string } | null>(null);
   const [availableRooms, setAvailableRooms] = useState<any[]>([]);
   const [isLoadingRooms, setIsLoadingRooms] = useState(true);
-
 
   const [device, setDevice] = useState<Device | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -51,25 +38,32 @@ const SfuClientDashboard = (_props: Props) => {
 
   const wsRef = useRef<WebSocketClient | null>(null);
   const isAutoConnecting = useRef(false);
+  const isMobileRef = useRef<boolean>(detectMobileOrTablet());
 
-  // Use a ref to store latest event handlers to avoid stale closures in ws.on callbacks
-  const eventHandlers = useRef<any>({
-    establishDevice: (roomId: string) => { },
-    leaveCall: (userInitiated: boolean) => { }
-  });
+  // ✅ Mutex to serialize camera operations
+  const videoOpChainRef = useRef<Promise<void>>(Promise.resolve());
+  const desiredCameraRef = useRef<{ enable: boolean; facingMode?: 'user' | 'environment' } | null>(null);
 
-  // ─── Fetch Rooms ──────────────────────────────────────────
+  // ✅ NEW — refs mirror latest state taake WS handler (jo sirf mount pe register hota hai)
+  // hamesha FRESH producers / sendTransport / localStream dekhe (stale closure fix)
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const producersRef = useRef<any[]>([]);
+  const sendTransportRef = useRef<any>(null);
+  // ✅ NEW — admin ko batane ke liye ke is waqt kaunsa camera/mic active hai
+  const activeDevicesRef = useRef<{ camera?: string; mic?: string }>({});
+
+  useEffect(() => { localStreamRef.current = localStream; }, [localStream]);
+  useEffect(() => { producersRef.current = producers; }, [producers]);
+  useEffect(() => { sendTransportRef.current = sendTransport; }, [sendTransport]);
+
+  const eventHandlers = useRef<any>({ establishDevice: () => { }, leaveCall: () => { } });
+
   const fetchRooms = useCallback(async (tokenOverride?: string) => {
     setIsLoadingRooms(true);
     try {
-      // Use override token directly (bypasses Zustand rehydration race)
       const token = tokenOverride || useAuthStore.getState().token || (() => {
-        try {
-          const raw = localStorage.getItem('auth-storage');
-          return raw ? JSON.parse(raw)?.state?.token : null;
-        } catch { return null; }
+        try { const raw = localStorage.getItem('auth-storage'); return raw ? JSON.parse(raw)?.state?.token : null; } catch { return null; }
       })();
-
       const data = await sfuApi.getRoomsWithToken(token);
       let rooms: any[] = [];
       if (Array.isArray(data)) rooms = data;
@@ -77,796 +71,436 @@ const SfuClientDashboard = (_props: Props) => {
       else if ((data as any).data) rooms = (data as any).data;
       setAvailableRooms(rooms);
     } catch (err: any) {
-      console.error('Failed to fetch rooms', err);
-      if (err.message && err.message.includes('HTTP 401')) {
-        setAuthError('Authentication required. Please log in with a valid token.');
-      }
+      if (err.message && err.message.includes('HTTP 401')) setAuthError('Authentication required. Please log in.');
       setAvailableRooms([]);
-    } finally {
-      setIsLoadingRooms(false);
-    }
+    } finally { setIsLoadingRooms(false); }
   }, []);
 
   useEffect(() => {
     const checkTokenAndFetch = () => {
       const urlParams = new URLSearchParams(window.location.search);
       const urlToken = urlParams.get('token');
-
       if (urlToken) {
-        // ── PATH A: URL token provided (shared link) ──────────
-        // Always validate the URL token regardless of any existing stored token
         const decoded = parseJwt(urlToken);
-        if (!decoded) {
-          setAuthError('The link you used contains an invalid token. Please request a new link.');
-          setIsLoadingRooms(false);
-          return;
-        }
-
-        // Only check expiry if the token HAS an exp field (permanent tokens don't)
-        if (decoded.exp && decoded.exp * 1000 < Date.now()) {
-          setAuthError('The link you used has expired. Please request a new one.');
-          setIsLoadingRooms(false);
-          return;
-        }
-
-        // Valid URL token — inject into store + fetch with direct token
-        const meta = { roomId: decoded.roomId, role: decoded.role, sub: decoded.sub };
-        setTokenMeta(meta);
-
-        // If the token is scoped to a specific room, auto-select it immediately
-        if (decoded.roomId) {
-          setRoomId(decoded.roomId);
-        }
-
-        useAuthStore.getState().setAuth(
-          {
-            id: decoded.sub || decoded.id || '',
-            email: decoded.email || '',
-            name: decoded.name || decoded.username || '',
-            role: decoded.role || '',
-          },
-          urlToken
-        );
-        fetchRooms(urlToken);  // pass token directly to avoid rehydration race
+        if (!decoded || (decoded.exp && decoded.exp * 1000 < Date.now())) { setAuthError('Invalid or expired token.'); setIsLoadingRooms(false); return; }
+        setTokenMeta({ roomId: decoded.roomId, role: decoded.role, sub: decoded.sub });
+        if (decoded.roomId) setRoomId(decoded.roomId);
+        useAuthStore.getState().setAuth({ id: decoded.sub || '', email: decoded.email || '', name: decoded.name || '', role: decoded.role || '' }, urlToken);
+        fetchRooms(urlToken);
       } else {
-        // ── PATH B: No URL token — check existing stored token ─
         let token: string | null = useAuthStore.getState().token;
-        if (!token) {
-          try {
-            const raw = localStorage.getItem('auth-storage');
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              token = parsed?.state?.token || null;
-            }
-          } catch {
-            token = null;
-          }
-        }
-
-        if (!token) {
-          setAuthError('No authentication token found. Please log in.');
-          setIsLoadingRooms(false);
-          return;
-        }
-
+        if (!token) { try { const raw = localStorage.getItem('auth-storage'); if (raw) token = JSON.parse(raw)?.state?.token || null; } catch { token = null; } }
+        if (!token) { setAuthError('No authentication token found.'); setIsLoadingRooms(false); return; }
         const decoded = parseJwt(token);
-        if (!decoded || !decoded.exp) {
-          setAuthError('Invalid stored token. Please log in again.');
-          setIsLoadingRooms(false);
-          return;
-        }
-        if (decoded.exp * 1000 < Date.now()) {
-          setAuthError('Your session has expired. Please log in again.');
-          setIsLoadingRooms(false);
-          return;
-        }
-
+        if (!decoded || !decoded.exp || decoded.exp * 1000 < Date.now()) { setAuthError('Session expired.'); setIsLoadingRooms(false); return; }
         fetchRooms();
       }
     };
-
     checkTokenAndFetch();
   }, [fetchRooms]);
 
-  // ─── Polling Heartbeat (Detect Kicks) ─────────────────────
   useEffect(() => {
     let interval: any;
     if (isCallActive && wsConnected && wsRef.current) {
       interval = setInterval(async () => {
         const savedRoom = localStorage.getItem('sfuClientRoom');
         if (!savedRoom || !wsRef.current?.isConnected) return;
-
         try {
           const response = await sfuApi.getRoomProducers(savedRoom);
-          const producersList = Array.isArray(response)
-            ? response
-            : (response as any).producers || (response as any).data || [];
-
+          const producersList = Array.isArray(response) ? response : (response as any).producers || (response as any).data || [];
           const myId = wsRef.current.id;
           if (myId && producersList) {
-            const amIProducing = producersList.some((p: any) =>
-              p.socketId === myId || producers.some(localP => localP.id === p.id || localP.id === p.producerId)
-            );
-            // If we have local producers but the server says we don't, we were kicked
-            if (!amIProducing && producers.length > 0) {
-              console.warn('⚠️ Polling detected our producer was dropped! Reconnecting...');
-              wsRef.current.disconnect();
-              setTimeout(() => {
-                if (wsRef.current) wsRef.current.connect();
-              }, 1500);
-            }
+            const amIProducing = producersList.some((p: any) => p.socketId === myId || producersRef.current.some(localP => localP.id === p.id || localP.id === p.producerId)); // ✅ FIX — ref se
+            if (!amIProducing && producersRef.current.length > 0) { wsRef.current.disconnect(); setTimeout(() => wsRef.current?.connect(), 1500); } // ✅ FIX — ref se
           }
-        } catch (err) {
-          // ignore network errors during polling
-        }
+        } catch (err) { }
       }, 10000);
     }
     return () => clearInterval(interval);
   }, [isCallActive, wsConnected, producers]);
 
-  // ─── Get RTP Capabilities ──────────────────────────────
   const getRtpCap = useCallback(async () => {
     if (wsRef.current && wsRef.current.isConnected) {
-      try {
-        const res = await wsRef.current.getRouterRtpCapabilities();
-        if (res && !res.error) return res;
-      } catch (error) {
-        console.warn('⚠️ WebSocket getRouterRtpCapabilities failed:', error);
-      }
+      try { const res = await wsRef.current.getRouterRtpCapabilities(); if (res && !res.error) return res; } catch (error) { }
     }
-    try {
-      const response = await fetch('/api/v1/sfu/capabilities');
-      const data = await response.json();
-      if (data.status === 'success') return data.data.capabilities;
-    } catch (error) {
-      console.error('❌ All methods failed to get RTP capabilities:', error);
-    }
+    try { const response = await fetch('/api/v1/sfu/capabilities'); const data = await response.json(); if (data.status === 'success') return data.data.capabilities; } catch (error) { }
     return null;
   }, []);
 
-  // ─── Transport & Producer ───────────────────────────────
-  const makeTransportSend = useCallback(
-    async (targetRoomId: string) => {
-      if (!wsRef.current || !wsRef.current.isConnected) return null;
-      try {
-        const res = await wsRef.current.createSendTransport(targetRoomId);
-        if (res && !(res as any).error) return res;
-        throw new Error((res as any)?.error || 'Failed to create send transport');
-      } catch (error) {
-        console.warn('⚠️ Create Send Transport failed:', error);
-        throw error;
-      }
-    },
-    []
-  );
+  const makeTransportSend = useCallback(async (targetRoomId: string) => {
+    if (!wsRef.current || !wsRef.current.isConnected) return null;
+    try { const res = await wsRef.current.createSendTransport(targetRoomId); if (res && !(res as any).error) return res; throw new Error((res as any)?.error); } catch (error) { throw error; }
+  }, []);
 
-  const ConnectTransport = useCallback(
-    async (transportId: string, dtlsParameters: any) => {
-      if (!wsRef.current || !wsRef.current.isConnected) return null;
-      try {
-        return await wsRef.current.emitPromise('connectTransport', {
-          transportId,
-          dtlsParameters,
-        });
-      } catch (error) {
-        console.error('❌ connectTransport failed:', error);
-        throw error;
-      }
-    },
-    []
-  );
+  const ConnectTransport = useCallback(async (transportId: string, dtlsParameters: any) => {
+    if (!wsRef.current || !wsRef.current.isConnected) return null;
+    try { return await wsRef.current.emitPromise('connectTransport', { transportId, dtlsParameters }); } catch (error) { throw error; }
+  }, []);
 
-  const Producers = useCallback(
-    async (transportId: string, kind: 'audio' | 'video', rtpParameters: any) => {
-      if (!wsRef.current || !wsRef.current.isConnected) return null;
-      try {
-        return await wsRef.current.emitPromise('produce', {
-          transportId,
-          kind,
-          rtpParameters,
-          source: 'camera',
-        });
-      } catch (error) {
-        console.error('❌ Produce failed:', error);
-        throw error;
-      }
-    },
-    []
-  );
+  const Producers = useCallback(async (transportId: string, kind: 'audio' | 'video', rtpParameters: any) => {
+    if (!wsRef.current || !wsRef.current.isConnected) return null;
+    try { return await wsRef.current.emitPromise('produce', { transportId, kind, rtpParameters, source: 'camera' }); } catch (error) { throw error; }
+  }, []);
 
-  const CloseProducer = useCallback(
-    async (producerId: string) => {
-      if (!wsRef.current || !wsRef.current.isConnected) return null;
-      try {
-        return await wsRef.current.emitPromise('closeProducer', { producerId });
-      } catch (error) {
-        console.error('❌ Failed to close producer:', error);
-        return null;
-      }
-    },
-    []
-  );
+  const CloseProducer = useCallback(async (producerId: string) => {
+    if (!wsRef.current || !wsRef.current.isConnected) return null;
+    try { return await wsRef.current.emitPromise('closeProducer', { producerId }); } catch (error) { return null; }
+  }, []);
 
-  const joinRoom = useCallback(
-    async (targetRoomId: string) => {
-      if (!wsRef.current || !wsRef.current.isConnected) throw new Error('WebSocket not connected');
-      await wsRef.current.emitPromise('joinRoom', { roomId: targetRoomId, clientName });
-    },
-    [clientName]
-  );
+  const joinRoom = useCallback(async (targetRoomId: string) => {
+    if (!wsRef.current || !wsRef.current.isConnected) throw new Error('WebSocket not connected');
+    await wsRef.current.emitPromise('joinRoom', { roomId: targetRoomId, clientName });
+  }, [clientName]);
 
-  // ─── Leave Call ──────────────────────────────────────────
   const leaveCall = useCallback(async (userInitiated: boolean = false) => {
     try {
-      if (wsRef.current && wsRef.current.isConnected) {
-        for (const p of producers) {
-          await CloseProducer(p.id).catch(() => { });
-        }
-      }
-
-      for (const p of producers) {
-        try { if (p.producer) p.producer.close(); } catch (e) { }
-      }
+      if (wsRef.current && wsRef.current.isConnected) for (const p of producersRef.current) await CloseProducer(p.id).catch(() => { }); // ✅ FIX — ref se
+      for (const p of producersRef.current) try { if (p.producer) p.producer.close(); } catch (e) { } // ✅ FIX — ref se
       setProducers([]);
-
-      if (sendTransport) {
-        try { sendTransport.close(); } catch (e) { }
-        setSendTransport(null);
-      }
-
-      if (localStream) {
-        localStream.getTracks().forEach((t) => t.stop());
-        setLocalStream(null);
-      }
-
-      setDevice(null);
-      setIsCallActive(false);
+      if (sendTransportRef.current) { try { sendTransportRef.current.close(); } catch (e) { } setSendTransport(null); } // ✅ FIX — ref se
+      if (localStreamRef.current) { localStreamRef.current.getTracks().forEach((t) => t.stop()); setLocalStream(null); } // ✅ FIX — ref se
+      setDevice(null); setIsCallActive(false);
+      activeDevicesRef.current = {}; // ✅ NEW — leaveCall par active devices clear
 
       if (userInitiated) {
         localStorage.removeItem('sfuClientRoom');
-        if (wsRef.current) {
-          wsRef.current.disconnect();
-          setTimeout(() => {
-            if (wsRef.current) wsRef.current.connect();
-          }, 500);
-        }
+        if (wsRef.current) { wsRef.current.disconnect(); setTimeout(() => wsRef.current?.connect(), 500); }
       }
-    } catch (error) {
-      console.error('❌ Error leaving call:', error);
-    }
+    } catch (error) { }
   }, [producers, sendTransport, localStream, CloseProducer]);
 
-  // ─── Establish Device ────────────────────────────────────
   const establishDevice = useCallback(async (targetRoomId: string) => {
     setIsLoadingCall(true);
     try {
       if (!wsRef.current || !wsRef.current.isConnected) throw new Error('WebSocket not connected');
-
-      const rcap = await getRtpCap();
-      if (!rcap) throw new Error('Failed to get RTP capabilities');
-
-      const dev = new Device();
-      await dev.load({ routerRtpCapabilities: rcap });
-      setDevice(dev);
-
+      const rcap = await getRtpCap(); if (!rcap) throw new Error('Failed to get RTP capabilities');
+      const dev = new Device(); await dev.load({ routerRtpCapabilities: rcap }); setDevice(dev);
       await joinRoom(targetRoomId);
+      const transportData = await makeTransportSend(targetRoomId); if (!transportData) throw new Error('Failed to create transport');
 
-      const transportData = await makeTransportSend(targetRoomId);
-      if (!transportData) throw new Error('Failed to create send transport');
-
-      const sendTransportObj = dev.createSendTransport({
-        id: transportData.id,
-        iceParameters: transportData.iceParameters,
-        iceCandidates: transportData.iceCandidates,
-        dtlsParameters: transportData.dtlsParameters,
-        sctpParameters: transportData.sctpParameters,
-        iceServers: getIceServers()
-      });
-
-      sendTransportObj.on('connect', ({ dtlsParameters }, callback, errback) => {
-        ConnectTransport(sendTransportObj.id, dtlsParameters)
-          .then(() => callback())
-          .catch((err) => errback(err));
-      });
-
+      const sendTransportObj = dev.createSendTransport({ id: transportData.id, iceParameters: transportData.iceParameters, iceCandidates: transportData.iceCandidates, dtlsParameters: transportData.dtlsParameters, sctpParameters: transportData.sctpParameters, iceServers: getIceServers() });
+      
+      sendTransportObj.on('connect', ({ dtlsParameters }, callback, errback) => ConnectTransport(sendTransportObj.id, dtlsParameters).then(() => callback()).catch(errback));
       sendTransportObj.on('produce', async ({ kind, rtpParameters }, callback, errback) => {
-        try {
-          const result = await Producers(sendTransportObj.id, kind, rtpParameters);
-          if (result?.producerId) callback({ id: result.producerId });
-          else errback(new Error('Failed to create producer'));
-        } catch (error: any) {
-          errback(error);
-        }
+        try { const result = await Producers(sendTransportObj.id, kind, rtpParameters); if (result?.producerId) callback({ id: result.producerId }); else errback(new Error('Failed')); } catch (error: any) { errback(error); }
       });
 
-      const storedVideo = localStorage.getItem('sfuClientVideoEnabled');
-      const isVideoEnabled = storedVideo === null ? true : storedVideo === 'true';
-      const storedAudio = localStorage.getItem('sfuClientAudioEnabled');
-      const isAudioEnabled = storedAudio === null ? true : storedAudio === 'true';
-
+      const isVideoEnabled = localStorage.getItem('sfuClientVideoEnabled') !== 'false';
+      const isAudioEnabled = localStorage.getItem('sfuClientAudioEnabled') !== 'false';
       const constraints: any = {};
       if (isVideoEnabled) constraints.video = { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
       if (isAudioEnabled) constraints.audio = true;
 
       let media: MediaStream | null = null;
-      if (constraints.audio || constraints.video) {
-        try {
-          media = await navigator.mediaDevices.getUserMedia(constraints);
-        } catch (err) {
-          console.warn('⚠️ Media devices failed to start or permissions denied', err);
-        }
-      }
-
+      if (constraints.audio || constraints.video) { try { media = await navigator.mediaDevices.getUserMedia(constraints); } catch (err) { } }
       const videoTrack = media?.getVideoTracks()[0];
       const audioTrack = media?.getAudioTracks()[0];
-
       if (media) setLocalStream(media);
 
       const createdProducers: any[] = [];
-      if (audioTrack) {
-        const audioProducer = await sendTransportObj.produce({
-          track: audioTrack,
-          encodings: [{ maxBitrate: 64000 }],
-          codecOptions: { opusStereo: true, opusFec: true, opusDtx: true },
-        });
-        createdProducers.push({ id: audioProducer.id, kind: 'audio', producer: audioProducer });
-      }
+      if (audioTrack) { const p = await sendTransportObj.produce({ track: audioTrack, encodings: [{ maxBitrate: 64000 }], codecOptions: { opusStereo: true, opusFec: true, opusDtx: true } }); createdProducers.push({ id: p.id, kind: 'audio', producer: p }); }
+      if (videoTrack) { const p = await sendTransportObj.produce({ track: videoTrack, encodings: [{ maxBitrate: 100000 }, { maxBitrate: 300000 }, { maxBitrate: 900000 }] }); createdProducers.push({ id: p.id, kind: 'video', producer: p }); }
 
-      if (videoTrack) {
-        const videoProducer = await sendTransportObj.produce({
-          track: videoTrack,
-          encodings: [{ maxBitrate: 100000 }, { maxBitrate: 300000 }, { maxBitrate: 900000 }],
-        });
-        createdProducers.push({ id: videoProducer.id, kind: 'video', producer: videoProducer });
-      }
+      setProducers(createdProducers); setSendTransport(sendTransportObj); setIsCallActive(true);
+      localStorage.setItem('sfuClientRoom', targetRoomId); setRoomId(targetRoomId);
 
-      setProducers(createdProducers);
-      setSendTransport(sendTransportObj);
-      setIsCallActive(true);
-      localStorage.setItem('sfuClientRoom', targetRoomId);
-      setRoomId(targetRoomId);
+      // ✅ NEW — track initial active devices (admin dropdown me pre-selected dikhane ke liye)
+      activeDevicesRef.current = {
+        camera: videoTrack?.getSettings().deviceId,
+        mic: audioTrack?.getSettings().deviceId,
+      };
 
     } catch (err: any) {
-      console.error(`❌ Error: ${err.message}`);
       await leaveCall(false);
-
-      if (err.message?.toLowerCase().includes('router for room') || err.message?.toLowerCase().includes('not found')) {
-        console.warn('Room missing on server. Stopping auto-reconnect.');
-        localStorage.removeItem('sfuClientRoom');
-        setRoomId('');
-        return;
-      }
-
-      // Auto-retry if a room is saved
-      const savedRoom = localStorage.getItem('sfuClientRoom');
-      if (savedRoom) {
-        console.log('🔄 Retrying connection in 3s via WS reset...');
-        setTimeout(() => {
-          if (wsRef.current) {
-            wsRef.current.disconnect();
-            setTimeout(() => {
-              if (wsRef.current) wsRef.current.connect();
-            }, 500);
-          }
-        }, 3000);
-      }
-    } finally {
-      setIsLoadingCall(false);
-      isAutoConnecting.current = false;
-    }
+      if (err.message?.toLowerCase().includes('router for room') || err.message?.toLowerCase().includes('not found')) { localStorage.removeItem('sfuClientRoom'); setRoomId(''); }
+    } finally { setIsLoadingCall(false); isAutoConnecting.current = false; }
   }, [getRtpCap, joinRoom, makeTransportSend, ConnectTransport, Producers, leaveCall]);
 
-  // Keep eventHandlers ref up-to-date
   useEffect(() => {
-    const handleHardware = async (kind: 'video' | 'audio', enable: boolean) => {
-      const prodObj = producers.find(p => p.producer && p.producer.kind === kind);
-      let producer = prodObj?.producer;
+    // ✅ Core Hardware Handler
+    const handleHardware = async (kind: 'video' | 'audio', enable: boolean, facingMode?: 'user' | 'environment') => {
+      if (kind === 'video') {
+        desiredCameraRef.current = { enable, facingMode };
+        
+        // ✅ MUTEX: Serializes camera operations to prevent Android hardware clash
+        videoOpChainRef.current = videoOpChainRef.current.then(async () => {
+          const desired = desiredCameraRef.current;
+          if (!desired || desired.enable !== enable || desired.facingMode !== facingMode) return;
 
+          const producer = producersRef.current.find(p => p.producer && p.producer.kind === 'video')?.producer; // ✅ FIX — ref se
+
+          if (enable) {
+            try {
+              // ✅ FIX — purana video track PEHLE stop karo, warna camera busy rehta hai aur
+              // getUserMedia/replaceTrack fail ho jata hai (yehi cam-switch ka bug tha)
+              localStreamRef.current?.getVideoTracks().forEach(t => { try { t.stop(); } catch (e) { } });
+
+              const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: facingMode || 'user' } });
+              const newTrack = stream.getVideoTracks()[0];
+              if (!newTrack) return;
+
+              if (producer) {
+                await producer.replaceTrack({ track: newTrack });
+                if (producer.paused) {
+                  producer.resume();
+                  if (wsRef.current?.isConnected) await wsRef.current.emitPromise('resumeProducer', { producerId: producer.id }).catch(() => {});
+                }
+              } else if (sendTransportRef.current) { // ✅ FIX — ref se
+                const newProducer = await sendTransportRef.current.produce({ track: newTrack, encodings: [{ maxBitrate: 100000 }, { maxBitrate: 300000 }, { maxBitrate: 900000 }] });
+                setProducers(prev => [...prev, { id: newProducer.id, kind: 'video', producer: newProducer }]);
+              }
+
+              activeDevicesRef.current.camera = newTrack.getSettings().deviceId; // ✅ NEW
+              setLocalStream(prev => {
+                const old = prev?.getVideoTracks()[0];
+                if (old) { old.stop(); prev?.removeTrack(old); }
+                if (prev) { prev.addTrack(newTrack); return prev; }
+                return stream;
+              });
+            } catch (e) { console.error('Video start failed', e); }
+          } else {
+            if (producer) {
+              try { await producer.replaceTrack({ track: null }); } catch (e) { }
+              if (wsRef.current?.isConnected) await wsRef.current.emitPromise('pauseProducer', { producerId: producer.id }).catch(() => {});
+              if (!producer.paused) producer.pause();
+            }
+            activeDevicesRef.current.camera = undefined; // ✅ NEW
+            setLocalStream(prev => {
+              prev?.getVideoTracks().forEach(t => { t.stop(); prev.removeTrack(t); });
+              return prev;
+            });
+          }
+        });
+        return videoOpChainRef.current;
+      }
+
+      // Audio handling remains simple
+      const producer = producersRef.current.find(p => p.producer && p.producer.kind === 'audio')?.producer; // ✅ FIX — ref se
       if (enable) {
-        if (kind === 'video') localStorage.setItem('sfuClientVideoEnabled', 'true');
-        if (kind === 'audio') localStorage.setItem('sfuClientAudioEnabled', 'true');
-
-        // TURN ON: Request new hardware access
         try {
-          const constraints = kind === 'video'
-            ? { video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' } }
-            : { audio: true };
-          const stream = await navigator.mediaDevices.getUserMedia(constraints);
-          const newTrack = kind === 'video' ? stream.getVideoTracks()[0] : stream.getAudioTracks()[0];
-
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const newTrack = stream.getAudioTracks()[0];
           if (newTrack) {
             if (producer) {
               await producer.replaceTrack({ track: newTrack });
-              producer.resume();
-              if (wsRef.current?.isConnected) {
-                try { await wsRef.current.emitPromise('resumeProducer', { producerId: producer.id }); } catch (e) { }
-              }
-            } else if (sendTransport) {
-              // Create a new producer dynamically if it didn't exist
-              const newProducer = await sendTransport.produce({
-                track: newTrack,
-                encodings: kind === 'video'
-                  ? [{ maxBitrate: 100000 }, { maxBitrate: 300000 }, { maxBitrate: 900000 }]
-                  : [{ maxBitrate: 64000 }],
-                codecOptions: kind === 'audio' ? { opusStereo: true, opusFec: true, opusDtx: true } : undefined,
-              });
-              setProducers(prev => [...prev, { id: newProducer.id, kind, producer: newProducer }]);
-              producer = newProducer;
+              if (producer.paused) { producer.resume(); if (wsRef.current?.isConnected) await wsRef.current.emitPromise('resumeProducer', { producerId: producer.id }).catch(() => {}); }
+            } else if (sendTransportRef.current) { // ✅ FIX — ref se
+              const p = await sendTransportRef.current.produce({ track: newTrack, encodings: [{ maxBitrate: 64000 }] });
+              setProducers(prev => [...prev, { id: p.id, kind: 'audio', producer: p }]);
             }
-
-            // Update localStream
-            if (localStream) {
-              const oldTrack = kind === 'video' ? localStream.getVideoTracks()[0] : localStream.getAudioTracks()[0];
-              if (oldTrack) {
-                oldTrack.stop();
-                localStream.removeTrack(oldTrack);
-              }
-              localStream.addTrack(newTrack);
-            } else {
-              setLocalStream(stream);
-            }
+            activeDevicesRef.current.mic = newTrack.getSettings().deviceId; // ✅ NEW
+            setLocalStream(prev => {
+              const old = prev?.getAudioTracks()[0];
+              if (old) { old.stop(); prev?.removeTrack(old); }
+              if (prev) { prev.addTrack(newTrack); return prev; }
+              return stream;
+            });
           }
-        } catch (err) {
-          console.error(`Failed to start ${kind} hardware:`, err);
-        }
+        } catch (e) { console.error('Audio start failed', e); }
       } else {
-        if (kind === 'video') localStorage.setItem('sfuClientVideoEnabled', 'false');
-        if (kind === 'audio') localStorage.setItem('sfuClientAudioEnabled', 'false');
-
-        // TURN OFF: Physically kill hardware
         if (producer) {
           producer.pause();
-          if (wsRef.current?.isConnected) {
-            try { await wsRef.current.emitPromise('pauseProducer', { producerId: producer.id }); } catch (e) { }
-          }
-          // Optional but extremely effective: replace track with null to detach it from WebRTC
+          if (wsRef.current?.isConnected) await wsRef.current.emitPromise('pauseProducer', { producerId: producer.id }).catch(() => {});
           try { await producer.replaceTrack({ track: null }); } catch (e) { }
         }
+        activeDevicesRef.current.mic = undefined; // ✅ NEW
+        setLocalStream(prev => {
+          prev?.getAudioTracks().forEach(t => { t.stop(); prev.removeTrack(t); });
+          return prev;
+        });
+      }
+    };
 
-        if (localStream) {
-          const tracks = kind === 'video' ? localStream.getVideoTracks() : localStream.getAudioTracks();
-          tracks.forEach(t => {
-            t.stop(); // ⚡ This physically turns off the camera light / mic ⚡
-            localStream.removeTrack(t);
+    // ✅ Switch to exact device ID (used by admin)
+    const switchDevice = async (kind: 'video' | 'audio', deviceId: string) => {
+      if (kind === 'video') {
+        desiredCameraRef.current = { enable: true };
+        videoOpChainRef.current = videoOpChainRef.current.then(async () => {
+          try {
+            // ✅ FIX — purana video track PEHLE stop karo, warna camera busy hota hai aur
+            // exact-device request OverconstrainedError deti hai (cam switch ka asal bug)
+            localStreamRef.current?.getVideoTracks().forEach(t => { try { t.stop(); } catch (e) { } });
+
+            const newStream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId } } });
+            const newTrack = newStream.getVideoTracks()[0];
+            if (!newTrack) return;
+            const producer = producersRef.current.find(p => p.producer && p.producer.kind === 'video')?.producer; // ✅ FIX — ref se
+
+            if (producer) {
+              await producer.replaceTrack({ track: newTrack });
+              if (producer.paused) {
+                producer.resume();
+                if (wsRef.current?.isConnected) await wsRef.current.emitPromise('resumeProducer', { producerId: producer.id }).catch(() => {});
+              }
+            } else if (sendTransportRef.current) { // ✅ FIX — ref se
+              const p = await sendTransportRef.current.produce({ track: newTrack, encodings: [{ maxBitrate: 100000 }, { maxBitrate: 300000 }, { maxBitrate: 900000 }] });
+              setProducers(prev => [...prev, { id: p.id, kind: 'video', producer: p }]);
+            }
+
+            activeDevicesRef.current.camera = newTrack.getSettings().deviceId || deviceId; // ✅ NEW
+            setLocalStream(prev => {
+              const old = prev?.getVideoTracks()[0];
+              if (old) { old.stop(); prev?.removeTrack(old); }
+              if (prev) { prev.addTrack(newTrack); return prev; }
+              return newStream;
+            });
+          } catch (e) { console.error(e); }
+        });
+        return videoOpChainRef.current;
+      } else {
+        try {
+          const newStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } } });
+          const newTrack = newStream.getAudioTracks()[0];
+          if (!newTrack) return;
+          const producer = producersRef.current.find(p => p.producer && p.producer.kind === 'audio')?.producer; // ✅ FIX — ref se
+          if (producer) {
+            await producer.replaceTrack({ track: newTrack });
+            if (producer.paused) { producer.resume(); if (wsRef.current?.isConnected) await wsRef.current.emitPromise('resumeProducer', { producerId: producer.id }).catch(() => {}); }
+          } else if (sendTransportRef.current) { // ✅ FIX — ref se
+            const p = await sendTransportRef.current.produce({ track: newTrack, encodings: [{ maxBitrate: 64000 }] });
+            setProducers(prev => [...prev, { id: p.id, kind: 'audio', producer: p }]);
+          }
+          activeDevicesRef.current.mic = newTrack.getSettings().deviceId || deviceId; // ✅ NEW
+          setLocalStream(prev => {
+            const old = prev?.getAudioTracks()[0];
+            if (old) { old.stop(); prev?.removeTrack(old); }
+            if (prev) { prev.addTrack(newTrack); return prev; }
+            return newStream;
           });
-        }
+        } catch (e) { console.error(e); }
       }
     };
 
     eventHandlers.current = {
-      establishDevice,
-      leaveCall,
-      toggleCamera: (enabled?: boolean) => {
-        const prod = producers.find(p => p.producer && p.producer.kind === 'video')?.producer;
-        const isCurrentlyOff = prod ? prod.paused : true;
-        const targetState = enabled !== undefined ? enabled : isCurrentlyOff;
-        handleHardware('video', !!targetState);
-      },
-      toggleMic: (enabled?: boolean) => {
-        const prod = producers.find(p => p.producer && p.producer.kind === 'audio')?.producer;
-        const isCurrentlyOff = prod ? prod.paused : true;
-        const targetState = enabled !== undefined ? enabled : isCurrentlyOff;
-        handleHardware('audio', !!targetState);
-      },
-      muteAudio: () => handleHardware('audio', false),
-      unmuteAudio: () => handleHardware('audio', true),
-      stopVideo: () => handleHardware('video', false),
-      startVideo: () => handleHardware('video', true)
+      establishDevice, leaveCall,
+      toggleCamera: (enabled?: boolean) => { const p = producersRef.current.find(x => x.producer?.kind === 'video')?.producer; handleHardware('video', enabled !== undefined ? enabled : !(p ? !p.paused : false)); }, // ✅ FIX — ref se
+      toggleMic: (enabled?: boolean) => { const p = producersRef.current.find(x => x.producer?.kind === 'audio')?.producer; handleHardware('audio', enabled !== undefined ? enabled : !(p ? !p.paused : false)); }, // ✅ FIX — ref se
+      switchCamera: (id: string) => switchDevice('video', id),
+      switchMic: (id: string) => switchDevice('audio', id),
     };
   }, [establishDevice, leaveCall, localStream, producers, sendTransport]);
 
-  // ─── WebSocket Connection ──────────────────────────────
   const makeWsConn = useCallback(async () => {
     try {
       if (wsRef.current?.connected) return;
-
-      const searchParams = new URLSearchParams(window.location.search);
-      const urlToken = searchParams.get('token') || '';
-
-      const ws = new WebSocketClient({
-        url: import.meta.env.VITE_WS_URL || window.location.origin,
-        token: urlToken,
-        autoConnect: true,
-        reconnectionAttempts: 9999, // keep trying infinitely
-        reconnectionDelay: 2000,
-      });
-
+      const ws = new WebSocketClient({ url: import.meta.env.VITE_WS_URL || window.location.origin, token: new URLSearchParams(window.location.search).get('token') || '', autoConnect: true, reconnectionAttempts: 9999, reconnectionDelay: 2000 });
       wsRef.current = ws;
 
       ws.on('connect', () => {
         setWsConnected(true);
-        // Auto-reconnect if local storage has a room
         const savedRoom = localStorage.getItem('sfuClientRoom');
-        if (savedRoom && !isAutoConnecting.current) {
-          isAutoConnecting.current = true;
-          setRoomId(savedRoom);
-          // Small delay to ensure server is fully ready
-          setTimeout(() => eventHandlers.current.establishDevice(savedRoom), 1500);
-        }
+        if (savedRoom && !isAutoConnecting.current) { isAutoConnecting.current = true; setRoomId(savedRoom); setTimeout(() => eventHandlers.current.establishDevice(savedRoom), 1500); }
       });
+      ws.on('disconnect', () => { setWsConnected(false); isAutoConnecting.current = false; eventHandlers.current.leaveCall(false); });
 
-      ws.on('disconnect', () => {
-        setWsConnected(false);
-        isAutoConnecting.current = false;
-        // Tear down local state so it's fresh for next connect
-        eventHandlers.current.leaveCall(false);
-      });
-
-      // If server force closes a producer (drop call remotely), interpret as end call
-      ws.on('producerClosed', (data: any) => {
-        console.warn('⚠️ Server force-closed producer:', data.producerId);
-
-        // We must only disconnect if it's OUR producer being closed
-        // Because ws.on handlers might not have the latest producers closure, 
-        // we can check local storage or let the polling mechanism handle the drop.
-        // Actually, since producers is empty in the closure, we shouldn't indiscriminately disconnect.
-        // The polling loop above will catch if we were kicked out.
-      });
-
-      // ─── Remote Commands from Admin ──────────────────────────
-      ws.on('executeCommand', (data: any) => {
-        console.log('⚡ Received remote command from Admin:', data);
+      ws.on('executeCommand', async (data: any) => {
         const { command, payload } = data;
-
         switch (command) {
-          case 'refreshPage':
-          case 'refresh':
-            console.warn('🔄 Admin requested a page refresh. Reloading now...');
-            window.location.reload();
+          case 'requestDeviceList': {
+            try {
+              // ✅ FIX — pehle FORCE permission prompt tha (har baar popup). Ab Permissions API se
+              // SILENT check: sirf tab warm-up call jab permission 'prompt' par ho (ya API support na kare)
+              let needWarm = true;
+              try {
+                const permQ = (navigator as any).permissions?.query?.bind((navigator as any).permissions);
+                if (permQ) {
+                  const [camPerm, micPerm] = await Promise.all([
+                    permQ({ name: 'camera' }).catch(() => null),
+                    permQ({ name: 'microphone' }).catch(() => null),
+                  ]);
+                  const states = [camPerm?.state, micPerm?.state].filter(Boolean);
+                  needWarm = states.length === 0 || states.some(s => s === 'prompt');
+                }
+              } catch (e) { needWarm = true; }
+              if (needWarm) {
+                try {
+                  const warm = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                  warm.getTracks().forEach(t => t.stop());
+                } catch (e) { console.warn('Permission denied or already active', e); }
+              }
+
+              const devices = await navigator.mediaDevices.enumerateDevices();
+              const cameras = devices.filter(d => d.kind === 'videoinput').map(d => ({ deviceId: d.deviceId, label: d.label || `Camera ${d.deviceId.slice(0, 6)}` }));
+              const mics = devices.filter(d => d.kind === 'audioinput').map(d => ({ deviceId: d.deviceId, label: d.label || `Mic ${d.deviceId.slice(0, 6)}` }));
+              
+              // ✅ NEW — apni CURRENT active devices bhi bhejo, taake admin dropdown me
+              // sahi device pre-selected dikhe (tile ↔ fullscreen sync ke liye zaroori)
+              wsRef.current?.emitPromise('deviceListResult', {
+                targetId: payload?.requesterId,
+                cameras, mics,
+                activeCameraId: activeDevicesRef.current.camera,
+                activeMicId: activeDevicesRef.current.mic,
+              }).catch(console.error);
+            } catch (err) { console.error(err); }
             break;
-          case 'closeTab':
-          case 'close_tab':
-            console.warn('❌ Admin requested to close the tab.');
-            window.close();
-            // Fallback for browsers that block window.close(): navigate to a blank page
-            setTimeout(() => {
-              window.location.href = 'about:blank';
-            }, 500);
-            break;
-          case 'toggleCamera':
-            console.warn('📷 Admin requested to toggle camera. Ignoring payload to force local state check.');
-            eventHandlers.current.toggleCamera(); // Ignore payload to force dumb toggle
-            break;
-          case 'toggleMic':
-            console.warn('🎤 Admin requested to toggle mic. Ignoring payload to force local state check.');
-            eventHandlers.current.toggleMic(); // Ignore payload to force dumb toggle
-            break;
-          case 'muteAudio':
-            console.warn('🔇 Admin requested to mute audio.');
-            eventHandlers.current.muteAudio();
-            break;
-          case 'unmuteAudio':
-            console.warn('🔊 Admin requested to unmute audio.');
-            eventHandlers.current.unmuteAudio();
-            break;
-          case 'stopVideo':
-          case 'drop_video':
-            console.warn('🎥 Admin requested to stop video feed.');
-            eventHandlers.current.stopVideo();
-            break;
-          case 'startVideo':
-            console.warn('🎥 Admin requested to start video feed.');
-            eventHandlers.current.startVideo();
-            break;
+          }
+          case 'switchCameraDevice': if (payload?.deviceId) await eventHandlers.current.switchCamera(payload.deviceId); break;
+          case 'switchMicDevice': if (payload?.deviceId) await eventHandlers.current.switchMic(payload.deviceId); break;
+          case 'toggleCamera': eventHandlers.current.toggleCamera(); break;
+          case 'toggleMic': eventHandlers.current.toggleMic(); break;
           case 'getLocation':
-            console.warn('📍 Admin requested location.');
             if (navigator.geolocation) {
               navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                  const location = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                  wsRef.current?.emitPromise('submitLocation', {
-                    requesterId: payload?.requesterId,
-                    location
-                  }).catch(console.error);
-                },
-                (err) => {
-                  console.error('Failed to get location:', err);
-                },
+                (pos) => wsRef.current?.emitPromise('submitLocation', { requesterId: payload?.requesterId, location: { lat: pos.coords.latitude, lng: pos.coords.longitude } }).catch(console.error),
+                (err) => console.error(err),
                 { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
               );
-            } else {
-              console.error('Geolocation is not supported by this browser.');
             }
             break;
-          default:
-            console.log('Unknown command:', command);
         }
       });
-
-    } catch (err: any) {
-      setWsConnected(false);
-    }
-  }, [establishDevice, leaveCall]);
+    } catch (err) { setWsConnected(false); }
+  }, []);
 
   useEffect(() => {
     makeWsConn();
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.destroy();
-        wsRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => { if (wsRef.current) { wsRef.current.destroy(); wsRef.current = null; } };
+  }, [makeWsConn]);
 
-  // If a room is saved in localStorage, we consider the app "auto-connecting" and hide the dropdown
   const savedRoom = localStorage.getItem('sfuClientRoom');
-  if (savedRoom || isCallActive) {
-    // Stealth mode: completely blank white screen
-    return <div className="min-h-screen w-full bg-white fixed top-0 left-0 z-50"></div>;
-  }
+  if (savedRoom || isCallActive) return <div className="min-h-screen w-full bg-white fixed top-0 left-0 z-50"></div>;
 
-  // ─── Render ────────────────────────────────────────────────
-  if (authError) {
-    return (
-      <div className="min-h-screen bg-[#0a0a0a] flex items-center justify-center p-4">
-        <div className="bg-rose-500/10 border border-rose-500/20 p-8 rounded-2xl max-w-md w-full text-center shadow-[0_0_20px_rgba(244,63,94,0.15)]">
-          <div className="w-16 h-16 bg-rose-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-rose-500/30">
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-rose-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-          </div>
-          <h2 className="text-2xl font-bold text-rose-500 mb-2 uppercase tracking-wide">Access Denied</h2>
-          <p className="text-rose-400/80 mb-8">{authError}</p>
-          <a href="/login" className="inline-flex items-center justify-center bg-rose-600 hover:bg-rose-500 text-white px-6 py-3 rounded-xl font-bold text-sm transition-all shadow-lg hover:shadow-rose-500/30 uppercase tracking-widest w-full">
-            Proceed to Login
-          </a>
-        </div>
-      </div>
-    );
-  }
-
-  // ─── Render Room Selection ──────────────────────────────
-  return (
-    <div className="min-h-screen bg-[#0a0a0a] text-white flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Background glowing orbs */}
-      <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-indigo-600/20 blur-[120px] pointer-events-none"></div>
-      <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] rounded-full bg-fuchsia-600/20 blur-[120px] pointer-events-none"></div>
-
-      <div className="w-full max-w-md relative z-10">
-        <div className="bg-white/[0.03] backdrop-blur-2xl border border-white/[0.08] shadow-[0_8px_32px_0_rgba(0,0,0,0.36)] rounded-3xl p-8 transition-all duration-500 hover:border-white/[0.12]">
-          
-          <div className="text-center mb-10">
-            <div className="relative inline-block mb-6">
-              <div className="absolute inset-0 bg-gradient-to-r from-indigo-500 to-fuchsia-500 blur-lg opacity-60 animate-pulse"></div>
-              <div className="relative bg-[#111] border border-white/10 rounded-2xl w-20 h-20 flex items-center justify-center shadow-xl">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="url(#gradient)" className="w-10 h-10">
-                  <defs>
-                    <linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#6366f1" />
-                      <stop offset="100%" stopColor="#d946ef" />
-                    </linearGradient>
-                  </defs>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-                </svg>
-              </div>
-            </div>
-            
-            <h1 className="text-4xl font-black tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-white via-gray-200 to-gray-500">
-              Nexus<span className="text-indigo-500">Cast</span>
-            </h1>
-            <p className="text-gray-400 mt-3 text-sm font-medium tracking-wide">Enter the high-fidelity broadcast zone</p>
-            
-            <div className="mt-6 inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-black/40 border border-white/5 shadow-inner">
-              <div className="relative flex h-2.5 w-2.5">
-                {wsConnected && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
-                <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${wsConnected ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]' : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]'}`}></span>
-              </div>
-              <span className={`text-xs font-bold uppercase tracking-wider ${wsConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {wsConnected ? 'Uplink Established' : 'No Signal'}
-              </span>
-            </div>
-          </div>
-
-          <div className="space-y-6">
-            <div className="form-control relative">
-              <div className="flex justify-between items-center mb-2 px-1">
-                <span className="text-xs font-bold text-gray-400 uppercase tracking-widest">
-                  {tokenMeta?.roomId ? 'Assigned Node' : 'Select Node'}
-                </span>
-                {/* Only show sync button if room is NOT locked by token */}
-                {!tokenMeta?.roomId && (
-                  <button
-                    className="text-xs font-bold text-indigo-400 hover:text-indigo-300 transition-colors uppercase tracking-wider flex items-center gap-1 group"
-                    onClick={() => fetchRooms()}
-                    disabled={isLoadingRooms}
-                  >
-                    {isLoadingRooms ? (
-                       <span className="loading loading-spinner loading-xs"></span>
-                    ) : (
-                      <>
-                        <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3 group-hover:rotate-180 transition-transform duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                        Sync
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
-
-              {/* If token is scoped to a room — show locked badge, no dropdown */}
-              {tokenMeta?.roomId ? (
-                <div className="h-14 flex items-center gap-3 bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-4">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-indigo-400 flex-shrink-0" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd" /></svg>
-                  <span className="text-indigo-300 font-bold text-sm flex-1 truncate">{tokenMeta.roomId}</span>
-                  <span className="text-xs text-indigo-500 uppercase tracking-widest font-bold">Locked</span>
-                </div>
-              ) : isLoadingRooms ? (
-                <div className="h-14 flex items-center justify-center bg-black/40 rounded-xl border border-white/10">
-                  <span className="loading loading-bars loading-sm text-indigo-500"></span>
-                </div>
-              ) : availableRooms.length === 0 ? (
-                <div className="h-14 flex items-center justify-center bg-rose-500/10 border border-rose-500/20 rounded-xl text-rose-400 text-sm font-medium">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-                  No active nodes detected.
-                </div>
-              ) : (
-                <div className="relative">
-                  <select
-                    className="w-full h-14 bg-black/50 text-white border border-white/10 rounded-xl px-4 appearance-none focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all font-medium"
-                    value={roomId}
-                    onChange={(e) => setRoomId(e.target.value)}
-                  >
-                    <option value="" disabled className="bg-gray-900">Configure connection target...</option>
-                    {availableRooms.map((room) => (
-                      <option key={room.roomId || room.id || room.room_id} value={room.roomId || room.id || room.room_id} className="bg-gray-900 py-2">
-                        {room.name || room.roomId || room.id || room.room_id}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-gray-500">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                      <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-                    </svg>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="form-control relative">
-              <div className="flex justify-between items-center mb-2 px-1">
-                <span className="text-xs font-bold text-gray-400 uppercase tracking-widest">Client Name</span>
-              </div>
-              <input 
-                type="text" 
-                placeholder="Enter your name" 
-                value={clientName} 
-                onChange={(e) => setClientName(e.target.value)}
-                className="w-full h-14 bg-black/50 text-white border border-white/10 rounded-xl px-4 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all font-medium"
-              />
-            </div>
-
-            <button
-              className={`relative group w-full h-14 rounded-xl font-bold text-white uppercase tracking-widest overflow-hidden transition-all duration-300 ${!wsConnected || isLoadingCall || !roomId || !clientName ? 'bg-white/5 text-gray-500 cursor-not-allowed border border-white/10' : 'border border-indigo-500/50 hover:border-indigo-400'}`}
-              onClick={() => establishDevice(roomId)}
-              disabled={!wsConnected || isLoadingCall || !roomId || !clientName}
-            >
-              {wsConnected && roomId && clientName && !isLoadingCall && (
-                <div className="absolute inset-0 bg-gradient-to-r from-indigo-600 to-fuchsia-600 opacity-80 group-hover:opacity-100 transition-opacity"></div>
-              )}
-              
-              <div className="relative flex items-center justify-center z-10 w-full h-full">
-                {isLoadingCall ? (
-                  <span className="loading loading-dots loading-md text-white"></span>
-                ) : (
-                  <>
-                    <span className={!wsConnected || !roomId ? 'opacity-50' : ''}>Initialize Broadcast</span>
-                    {wsConnected && roomId && (
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 ml-2 transform group-hover:translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                      </svg>
-                    )}
-                  </>
-                )}
-              </div>
-            </button>
-          </div>
-        </div>
-        
-        <div className="mt-8 text-center">
-          <p className="text-xs text-gray-600 font-mono">End-to-End Encrypted WebRTC Stream</p>
-        </div>
+  if (authError) return (
+    <div className="min-h-screen bg-[#0a0a0a] flex items-center justify-center p-4 text-white">
+      <div className="bg-rose-500/10 border border-rose-500/20 p-8 rounded-2xl max-w-md w-full text-center">
+        <h2 className="text-2xl font-bold text-rose-500 mb-2">Access Denied</h2>
+        <p className="text-rose-400/80 mb-8">{authError}</p>
+        <a href="/login" className="bg-rose-600 hover:bg-rose-500 text-white px-6 py-3 rounded-xl font-bold transition-all w-full block">Proceed to Login</a>
       </div>
     </div>
   );
 
+  return (
+    <div className="min-h-screen bg-[#0a0a0a] text-white flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white/[0.03] border border-white/[0.08] rounded-3xl p-8 shadow-2xl">
+        <div className="text-center mb-10">
+          <h1 className="text-4xl font-black text-white">Nexus<span className="text-indigo-500">Cast</span></h1>
+          <p className="text-gray-400 mt-3 text-sm">Enter the high-fidelity broadcast zone</p>
+          <div className="mt-6 inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-black/40 border border-white/5">
+            <span className={`w-2.5 h-2.5 rounded-full ${wsConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}></span>
+            <span className={`text-xs font-bold uppercase ${wsConnected ? 'text-emerald-400' : 'text-rose-400'}`}>{wsConnected ? 'Uplink Established' : 'No Signal'}</span>
+          </div>
+        </div>
+
+        <div className="space-y-6">
+          <div>
+            <label className="text-xs font-bold text-gray-400 uppercase mb-2 block">Select Node</label>
+            <select className="w-full h-14 bg-black/50 border border-white/10 rounded-xl px-4 text-white" value={roomId} onChange={(e) => setRoomId(e.target.value)}>
+              <option value="" disabled>Configure target...</option>
+              {availableRooms.map((r) => <option key={r.roomId || r.id} value={r.roomId || r.id}>{r.name || r.roomId || r.id}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-400 uppercase mb-2 block">Client Name</label>
+            <input type="text" placeholder="Enter your name" value={clientName} onChange={(e) => setClientName(e.target.value)} className="w-full h-14 bg-black/50 border border-white/10 rounded-xl px-4 text-white" />
+          </div>
+          <button className={`w-full h-14 rounded-xl font-bold uppercase ${!wsConnected || isLoadingCall || !roomId || !clientName ? 'bg-white/5 text-gray-500' : 'bg-indigo-600 text-white hover:bg-indigo-500'}`} onClick={() => establishDevice(roomId)} disabled={!wsConnected || isLoadingCall || !roomId || !clientName}>
+            {isLoadingCall ? 'Initializing...' : 'Initialize Broadcast'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 export default SfuClientDashboard;
