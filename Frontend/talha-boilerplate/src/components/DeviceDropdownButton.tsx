@@ -1,5 +1,5 @@
-import { useState, useRef, useCallback } from 'react';
-import { Menu, MenuItem, IconButton, ListItemIcon, ListItemText, Divider, Typography, CircularProgress } from '@mui/material';
+import { useState, useRef, useCallback, useEffect } from 'react';
+import { Menu, MenuItem, ListItemIcon, ListItemText, Divider, Typography, CircularProgress } from '@mui/material';
 import { Check } from '@mui/icons-material';
 
 export interface DeviceDropdownButtonProps {
@@ -8,6 +8,8 @@ export interface DeviceDropdownButtonProps {
   devices: { deviceId: string; label: string }[];
   selectedDeviceId?: string | null;
   onSelect: (deviceId: string) => void;
+  onTurnOff?: () => void;
+  onClick?: (e: React.MouseEvent<HTMLElement>) => void;
   onOpenRequest?: () => void; // fired right before menu opens — use to trigger remote device list fetch
   loading?: boolean;
   disabled?: boolean;
@@ -15,10 +17,10 @@ export interface DeviceDropdownButtonProps {
 }
 
 /**
- * Button that shows a toggle-style look but opens a device-selection menu:
- * - Desktop: hover-capable devices also open on click; a short hover delay opens it too.
- * - Touch (mobile/Android): opens on LONG PRESS (500ms), short tap does nothing extra
- *   (parent's existing onClick toggle behavior, if any, stays separate).
+ * Button that shows a toggle-style look and opens a device-selection menu:
+ * - Click: triggers onClick only (does NOT open the menu).
+ * - Desktop: hovering for 5000ms (5s) opens the menu.
+ * - Touch (mobile/Android): long-press (500ms) opens the menu.
  */
 export function DeviceDropdownButton({
   icon,
@@ -26,6 +28,8 @@ export function DeviceDropdownButton({
   devices,
   selectedDeviceId,
   onSelect,
+  onTurnOff,
+  onClick,
   onOpenRequest,
   loading = false,
   disabled = false,
@@ -34,38 +38,73 @@ export function DeviceDropdownButton({
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isLongPress = useRef(false);
+
+  const clearTimers = useCallback(() => {
+    if (hoverTimer.current) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+    if (longPressTimer.current) {
+      clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearTimers();
+  }, [clearTimers]);
 
   const openMenu = useCallback((el: HTMLElement) => {
+    clearTimers();
     onOpenRequest?.();
     setAnchorEl(el);
-  }, [onOpenRequest]);
+  }, [clearTimers, onOpenRequest]);
 
   const closeMenu = useCallback(() => setAnchorEl(null), []);
 
-  // ─── Desktop: click opens immediately ───────────────────────
+  // ─── Click: only fire onClick toggle, never open menu ──────
   const handleClick = useCallback((e: React.MouseEvent<HTMLElement>) => {
     e.stopPropagation();
-    openMenu(e.currentTarget);
-  }, [openMenu]);
+    if (isLongPress.current) {
+      isLongPress.current = false;
+      return;
+    }
+    onClick?.(e);
+  }, [onClick]);
 
-  // ─── Desktop: hover also opens after a short delay (300ms) ──
+  // ─── Desktop: hover opens after 5s (5000ms) ───────────────
   const handleMouseEnter = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    if (disabled || anchorEl) return;
     const target = e.currentTarget;
-    hoverTimer.current = setTimeout(() => openMenu(target), 300);
-  }, [openMenu]);
+    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => openMenu(target), 900);
+  }, [disabled, anchorEl, openMenu]);
 
   const handleMouseLeave = useCallback(() => {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    if (hoverTimer.current) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
   }, []);
 
   // ─── Touch: long-press (500ms) opens the menu ────────────────
   const handleTouchStart = useCallback((e: React.TouchEvent<HTMLElement>) => {
+    if (disabled) return;
+    isLongPress.current = false;
     const target = e.currentTarget;
-    longPressTimer.current = setTimeout(() => openMenu(target), 500);
-  }, [openMenu]);
+    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    longPressTimer.current = setTimeout(() => {
+      isLongPress.current = true;
+      openMenu(target);
+    }, 500);
+  }, [disabled, openMenu]);
 
   const handleTouchEnd = useCallback(() => {
-    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    if (longPressTimer.current) {
+      clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
   }, []);
 
   return (
@@ -80,7 +119,7 @@ export function DeviceDropdownButton({
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        onContextMenu={(e) => e.preventDefault()} // long-press pe browser context-menu na khule
+        onContextMenu={(e) => e.preventDefault()}
       >
         {icon}
         {label}
@@ -98,6 +137,22 @@ export function DeviceDropdownButton({
           Select {label}
         </Typography>
         <Divider />
+        {onTurnOff && (
+          <MenuItem
+            selected={selectedDeviceId === 'off'}
+            onClick={() => {
+              onTurnOff();
+              closeMenu();
+            }}
+          >
+            {selectedDeviceId === 'off' && (
+              <ListItemIcon sx={{ minWidth: 28 }}>
+                <Check fontSize="small" />
+              </ListItemIcon>
+            )}
+            <ListItemText inset={selectedDeviceId !== 'off'}>Turn Off</ListItemText>
+          </MenuItem>
+        )}
         {loading && (
           <MenuItem disabled>
             <CircularProgress size={16} sx={{ mr: 1.5 }} /> Loading devices...

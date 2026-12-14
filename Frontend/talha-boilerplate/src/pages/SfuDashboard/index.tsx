@@ -110,6 +110,8 @@ remoteDevices?: Record<string, { cameras: any[]; mics: any[] }>;
   onSwitchRemoteMic?: (targetSocketId: string, deviceId: string) => void;
   selectedCameraByPeer?: Record<string, string>;
   selectedMicByPeer?: Record<string, string>;
+  onTurnOffRemoteCamera?: (targetSocketId: string) => void;
+  onTurnOffRemoteMic?: (targetSocketId: string) => void;
 }
 
 const VideoModal = ({
@@ -128,6 +130,8 @@ remoteDevices = {},
 onRequestDeviceList,
 onSwitchRemoteCamera,
 onSwitchRemoteMic,
+onTurnOffRemoteCamera,
+onTurnOffRemoteMic,
 // ✅ FIX — yeh dono pehle destructure hi nahi ho rahe thay, isliye parent ki state
 // kabhi istemal nahi hoti thi aur andar ki (hamesha khali {}) local state use ho rahi thi.
 selectedCameraByPeer = {},
@@ -177,6 +181,7 @@ setLoadingDeviceListFor(null);
 }, [loadingDeviceListFor, remoteDevices]);
 if (!isOpen) return null;
 const remoteCount = remoteStreams.size;
+
 return (
 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md">
 <div className="bg-[#0f0f13] border border-white/10 rounded-2xl w-[95vw] max-w-6xl max-h-[90vh] overflow-hidden shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col">
@@ -282,41 +287,69 @@ Kick
 </button>
 {/* ✅ FIX — Cam button ab DeviceDropdownButton hai (hover/click/long-press se device list khulti hai) */}
 <DeviceDropdownButton
-icon={
-<svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-}
-label="Cam"
-devices={remoteDevices[id]?.cameras ?? []}
-selectedDeviceId={selectedCameraByPeer[id]}
-loading={loadingDeviceListFor === id && !remoteDevices[id]}
-onOpenRequest={() => handleDropdownOpen(id)}
-onSelect={(deviceId) => {
-if (!isAdmin && !hasPerm('permission.peer.cam')) {
-ToastMsgs.error('❌ Check permission: permission.peer.cam');
-return;
-}
-onSwitchRemoteCamera?.(id, deviceId);
+  onClick={() => {
+    if (!isAdmin && !hasPerm('permission.peer.cam')) {
+      ToastMsgs.error('❌ Check permission: permission.peer.cam');
+      return;
+    }
+    onRemoteAction?.('toggleCamera', id);
+  }}
+  icon={
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
+  }
+  label="Cam"
+  devices={remoteDevices[id]?.cameras ?? []}
+  selectedDeviceId={selectedCameraByPeer[id]}
+  loading={loadingDeviceListFor === id && !remoteDevices[id]}
+  onOpenRequest={() => handleDropdownOpen(id)}
+onTurnOff={() => {
+  if (!isAdmin && !hasPerm('permission.peer.cam')) {
+    ToastMsgs.error('❌ Check permission: permission.peer.cam');
+    return;
+  }
+  onRemoteAction?.('toggleCamera', id, { enabled: false, deviceId: null });
 }}
-className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-amber-500/20 hover:text-amber-400 text-gray-300 text-xs font-bold transition-colors border border-white/5 w-full ${!isAdmin && !hasPerm('permission.peer.cam') ? 'opacity-50 cursor-not-allowed' : ''}`}
+  onSelect={(deviceId) => {
+    if (!isAdmin && !hasPerm('permission.peer.cam')) {
+      ToastMsgs.error('❌ Check permission: permission.peer.cam');
+      return;
+    }
+    onSwitchRemoteCamera?.(id, deviceId);
+  }}
+  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-amber-500/20 hover:text-amber-400 text-gray-300 text-xs font-bold transition-colors border border-white/5 w-full ${!isAdmin && !hasPerm('permission.peer.cam') ? 'opacity-50 cursor-not-allowed' : ''}`}
 />
 {/* ✅ FIX — Mic button bhi DeviceDropdownButton */}
 <DeviceDropdownButton
-icon={
-<svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" /></svg>
-}
-label="Mic"
-devices={remoteDevices[id]?.mics ?? []}
-selectedDeviceId={selectedMicByPeer[id]}
-loading={loadingDeviceListFor === id && !remoteDevices[id]}
-onOpenRequest={() => handleDropdownOpen(id)}
-onSelect={(deviceId) => {
-if (!isAdmin && !hasPerm('permission.peer.mic')) {
-ToastMsgs.error('❌ Check permission: permission.peer.mic');
-return;
-}
-onSwitchRemoteMic?.(id, deviceId);
-}}
-className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-amber-500/20 hover:text-amber-400 text-gray-300 text-xs font-bold transition-colors border border-white/5 w-full ${!isAdmin && !hasPerm('permission.peer.mic') ? 'opacity-50 cursor-not-allowed' : ''}`}
+  onClick={() => {
+    if (!isAdmin && !hasPerm('permission.peer.mic')) {
+      ToastMsgs.error('❌ Check permission: permission.peer.mic');
+      return;
+    }
+    onRemoteAction?.('toggleMic', id);
+  }}
+  icon={
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3.0 0 01-3 3z" /></svg>
+  }
+  label="Mic"
+  devices={remoteDevices[id]?.mics ?? []}
+  selectedDeviceId={selectedMicByPeer[id]}
+  loading={loadingDeviceListFor === id && !remoteDevices[id]}
+  onOpenRequest={() => handleDropdownOpen(id)}
+  onTurnOff={() => {
+    if (!isAdmin && !hasPerm('permission.peer.mic')) {
+      ToastMsgs.error('❌ Check permission: permission.peer.mic');
+      return;
+    }
+    onRemoteAction?.('toggleMic', id, { enabled: false, deviceId: null });
+  }}
+  onSelect={(deviceId) => {
+    if (!isAdmin && !hasPerm('permission.peer.mic')) {
+      ToastMsgs.error('❌ Check permission: permission.peer.mic');
+      return;
+    }
+    onSwitchRemoteMic?.(id, deviceId);
+  }}
+  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-amber-500/20 hover:text-amber-400 text-gray-300 text-xs font-bold transition-colors border border-white/5 w-full ${!isAdmin && !hasPerm('permission.peer.mic') ? 'opacity-50 cursor-not-allowed' : ''}`}
 />
 </div>
 </div>
